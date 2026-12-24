@@ -12,13 +12,28 @@ Asistente de escritorio (Windows) que atiende el WhatsApp de la clínica:
 
 Se conecta escaneando un código QR, como WhatsApp Web (librería [neonize](https://github.com/krypton-byte/neonize)).
 
-## Instalación
+## Instalación en un computador (recomendado)
+
+1. Ejecuta `Instalar_AsistenteVet_1.0.0.exe`. No necesita Python ni permisos de administrador.
+2. Durante la instalación pega la **clave API de Gemini** (gratis en <https://aistudio.google.com/apikey>).
+3. Abre el asistente y escanea el código QR desde WhatsApp › Dispositivos vinculados.
+
+La clave se puede cambiar después desde la app: **🔑 Cambiar clave de Gemini** (abajo a la izquierda).
+Para instalar sin escribir la clave: `Instalar_AsistenteVet_1.0.0.exe /CLAVE=su_clave`.
+
+> **Varios computadores con el mismo número de WhatsApp:** deja **Respuestas automáticas** encendido en
+> **uno solo**. Si dos computadores responden solos, el cliente recibe el menú repetido.
+
+### Generar el instalador
+
+Con [Inno Setup 6](https://jrsoftware.org/isdl.php) instalado (`winget install JRSoftware.InnoSetup`), ejecuta
+`construir_instalador.bat`. El instalador queda en `salida_instalador\`.
+
+## Ejecutar desde el código (desarrollo)
 
 1. Instala [Python 3.12 o superior](https://www.python.org/downloads/).
-2. Copia `.env.example` como `.env` y pega tu clave gratuita de Gemini
-   (<https://aistudio.google.com/apikey>) y los datos de la clínica.
+2. Copia `.env.example` como `.env` y pega tu clave de Gemini.
 3. Ejecuta `iniciar.bat`. La primera vez instala lo necesario.
-4. Escanea el código QR desde WhatsApp › Dispositivos vinculados.
 
 ## Configuración
 

@@ -12,9 +12,12 @@ import os
 import sys
 from pathlib import Path
 
-# Sin consola (pythonw) no hay stdout/stderr y las librerías fallan al escribir: se usa un archivo de log.
+# Carpeta del asistente: la del .exe cuando está instalado (PyInstaller), o la de este archivo.
+CARPETA = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+
+# Sin consola (pythonw o el .exe) no hay stdout/stderr y las librerías fallan al escribir: se usa un archivo de log.
 if sys.stdout is None or sys.stderr is None:
-    sys.stdout = sys.stderr = open(Path(__file__).resolve().parent / "asistente.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = open(CARPETA / "asistente.log", "a", encoding="utf-8", buffering=1)
 
 import hashlib
 import json
@@ -47,7 +50,6 @@ try:  # efecto translúcido de Windows 11 (opcional)
 except ImportError:
     pywinstyles = None
 
-CARPETA = Path(__file__).resolve().parent
 # Registro detallado de la conexión con WhatsApp (va a la consola o a asistente.log).
 logging.getLogger("neonize.utils.log").setLevel(logging.INFO)
 # La sesión se guarda fuera de OneDrive: la sincronización puede bloquear la base de datos mientras se usa.
@@ -83,6 +85,22 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
+def tomar_clave_del_instalador() -> None:
+    """El instalador deja la clave API en clave_api.txt: se pasa a .env y se borra el archivo."""
+    global GEMINI_API_KEY
+    archivo = CARPETA / "clave_api.txt"
+    if not archivo.exists():
+        return
+    try:
+        clave = archivo.read_text(encoding="utf-8-sig").strip()
+        if clave:
+            guardar_en_env("GEMINI_API_KEY", clave)
+            GEMINI_API_KEY = clave
+        archivo.unlink()
+    except OSError:
+        pass
+
+
 def guardar_en_env(clave: str, valor: str) -> None:
     """Cambia (o añade) CLAVE=valor en el archivo .env, conservando el resto del archivo."""
     ruta = CARPETA / ".env"
@@ -96,6 +114,9 @@ def guardar_en_env(clave: str, valor: str) -> None:
         lineas.append(nueva)
     ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")
     os.environ[clave] = valor
+
+
+tomar_clave_del_instalador()
 
 
 def instrucciones() -> str:
@@ -1442,6 +1463,10 @@ class App:
         self.info_menu.pack(fill="x")
         self.info_gemini = ctk.CTkLabel(pie, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
         self.info_gemini.pack(fill="x")
+        cambiar = ctk.CTkLabel(pie, text="🔑 Cambiar clave de Gemini", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
+                               text_color=LATERAL_ACENTO, anchor="w", cursor="hand2")
+        cambiar.pack(fill="x")
+        cambiar.bind("<Button-1>", lambda _e: self.cambiar_clave_gemini())
         fila_fondo = ctk.CTkFrame(pie, fg_color="transparent")
         fila_fondo.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(fila_fondo, text="Fondo", font=fuente(11), text_color=LATERAL_SUAVE).pack(side="left", padx=(0, 8))
@@ -1605,7 +1630,19 @@ class App:
 
     def _ev_gemini_error(self, texto: str):
         self.info_gemini.configure(text="IA con errores", text_color="#FDA29B")
-        messagebox.showerror("Gemini", texto)
+        messagebox.showerror("Gemini", texto + "\n\nSi la clave está mal escrita, use \"🔑 Cambiar clave de Gemini\" "
+                             "(abajo a la izquierda).")
+
+    def cambiar_clave_gemini(self):
+        clave = ctk.CTkInputDialog(title="Clave de Google Gemini",
+                                   text="Pegue la nueva clave API de Gemini\n(gratis en https://aistudio.google.com/apikey)"
+                                   ).get_input()
+        if not clave or not clave.strip():
+            return
+        guardar_en_env("GEMINI_API_KEY", clave.strip())
+        self.redactor = Redactor(clave.strip(), GEMINI_MODEL)
+        self.info_gemini.configure(text="Comprobando la IA...", text_color=LATERAL_SUAVE)
+        threading.Thread(target=self._comprobar_gemini, daemon=True).start()
 
     def obtener_chat(self, jid, nombre: str, alternos=(), manual: bool = False) -> tuple[str, Chat]:
         """Chat abierto de este contacto, o uno nuevo si no tiene (o si el que tenía era de otro día).
@@ -3096,19 +3133,34 @@ def una_sola_instancia() -> bool:
 
 
 def main():
+    if "--comprobar" in sys.argv:  # para probar el instalador: confirma que todo carga, sin abrir WhatsApp
+        import magic
+        from neonize._binder import gocode  # noqa: F401 - carga la librería de WhatsApp (.dll)
+        (CARPETA / "comprobacion.txt").write_text(f"ok {magic.from_buffer(b'%PDF-1.4')}", encoding="utf-8")
+        return
     raiz = ctk.CTk()
+    icono = CARPETA / "icono.ico"
+    if icono.exists():  # customtkinter pone su propio ícono al iniciar: se reemplaza justo después
+        raiz.after(300, lambda: raiz.iconbitmap(str(icono)))
     if not una_sola_instancia():
         raiz.withdraw()
         messagebox.showinfo("Asistente WhatsApp", "El asistente ya está abierto.")
         return
-    if not GEMINI_API_KEY:
+    global GEMINI_API_KEY
+    if not GEMINI_API_KEY or GEMINI_API_KEY == "pega_aqui_tu_clave":
+        # Sin clave (p. ej. no se escribió en el instalador): se pide aquí y se guarda en .env.
         raiz.withdraw()
-        messagebox.showerror(
-            "Falta la clave de Gemini",
-            "No se encontró GEMINI_API_KEY.\n\n1. Crea una clave gratuita en https://aistudio.google.com/apikey\n"
-            "2. Copia el archivo .env.example como .env y pega la clave.",
-        )
-        return
+        clave = ctk.CTkInputDialog(
+            title="Clave de Google Gemini",
+            text="Pegue la clave API de Gemini para empezar.\n\nSi no tiene una, créela gratis en\n"
+                 "https://aistudio.google.com/apikey").get_input()
+        if not clave or not clave.strip():
+            messagebox.showerror("Falta la clave de Gemini", "El asistente necesita la clave para funcionar. "
+                                 "Vuelva a abrirlo cuando la tenga.")
+            return
+        GEMINI_API_KEY = clave.strip()
+        guardar_en_env("GEMINI_API_KEY", GEMINI_API_KEY)
+        raiz.deiconify()
     app = App(raiz)
     raiz.mainloop()
     # neonize deja su conexión en un hilo que no termina solo: sin esto el proceso queda vivo en segundo

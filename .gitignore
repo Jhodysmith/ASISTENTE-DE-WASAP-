@@ -16,6 +16,13 @@ conversaciones.json
 recepcion.json
 contactos_manuales.json
 
+# Compilación e instalador generado (se reconstruye con construir_instalador.bat)
+build/
+dist/
+salida_instalador/
+clave_api.txt
+comprobacion.txt
+
 # Herramientas aparte, con su propio repositorio
 claude-mem/
 omniroute/

@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\AsistenteVet"
 #endif
-#define Version "1.0.0"
+#define Version "1.1.0"
 
 [Setup]
 AppId={{6E0B5F4C-2C1A-4D38-9C7E-5A1F0B7D3E21}
@@ -50,8 +50,15 @@ Name: "{userstartup}\Asistente WhatsApp Vet"; Filename: "{app}\AsistenteVet.exe"
 
 [Run]
 Filename: "{app}\AsistenteVet.exe"; Description: "Abrir el asistente ahora"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\AsistenteVet.exe"; Flags: nowait; Check: AbrirTrasActualizar
 
 [Code]
+function AbrirTrasActualizar: Boolean;
+begin
+  { La app se actualiza sola con /SILENT /ABRIR=1: al terminar se vuelve a abrir. }
+  Result := WizardSilent and (ExpandConstant('{param:ABRIR|0}') = '1');
+end;
+
 var
   PaginaClave: TInputQueryWizardPage;
 

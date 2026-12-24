@@ -26,11 +26,12 @@ import queue
 import re
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import tkinter as tk
 import unicodedata
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from tkinter import filedialog, messagebox
 
@@ -57,6 +58,7 @@ SESION = Path(os.environ.get("LOCALAPPDATA", CARPETA)) / "AsistenteWhatsApp" / "
 SESION.parent.mkdir(parents=True, exist_ok=True)
 MAX_HISTORIAL = 20  # mensajes recientes de cada chat que se envían a Gemini como contexto
 MENSAJES_VISIBLES = 30  # mensajes que se dibujan al abrir un chat (los anteriores, con "Ver mensajes anteriores")
+MAX_TARJETAS = 80  # chats que se muestran en la lista (los demás, con la búsqueda)
 RESPUESTAS = CARPETA / "respuestas.json"
 MENU = CARPETA / "menu.json"
 ESTADO_RECEPCION = SESION.parent / "recepcion.json"  # en qué paso del menú está cada cliente hoy
@@ -84,6 +86,43 @@ NOMBRE_NEGOCIO = os.environ.get("NOMBRE_NEGOCIO", "la clínica")
 TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
+
+VERSION = "1.1.0"
+# Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
+URL_ACTUALIZACIONES = os.environ.get(
+    "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
+
+
+def version_tupla(texto: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", texto)[:3])
+
+
+def buscar_actualizacion() -> tuple[str, str] | None:
+    """(versión, enlace del instalador) si en GitHub hay publicada una versión más nueva que esta."""
+    import urllib.request
+
+    pedido = urllib.request.Request(URL_ACTUALIZACIONES, headers={"Accept": "application/vnd.github+json",
+                                                                 "User-Agent": "AsistenteVet"})
+    with urllib.request.urlopen(pedido, timeout=20) as respuesta:
+        datos = json.load(respuesta)
+    version = datos.get("tag_name", "")
+    instalador = next((a["browser_download_url"] for a in datos.get("assets", [])
+                       if a.get("name", "").lower().endswith(".exe")), None)
+    if instalador and version_tupla(version) > version_tupla(VERSION):
+        return version, instalador
+    return None
+
+
+def vigilar_bloqueos() -> None:
+    """Si la ventana deja de responder 15 s, se escribe en asistente.log dónde estaba cada hilo (para corregirlo)."""
+    try:
+        import faulthandler
+
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler.dump_traceback_later(15, file=sys.stderr)
+    except (ImportError, ValueError, OSError, AttributeError):  # p. ej. sin archivo de registro real
+        pass
+
 
 def tomar_clave_del_instalador() -> None:
     """El instalador deja la clave API en clave_api.txt: se pasa a .env y se borra el archivo."""
@@ -594,9 +633,25 @@ class Recepcion:
             self.estado: dict[str, dict] = json.loads(ESTADO_RECEPCION.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.estado = {}
+        hoy = datetime.now().date().isoformat()  # los pasos de días anteriores ya no sirven
+        self.estado = {c: e for c, e in self.estado.items() if e.get("fecha") == hoy}
+        # La interfaz pone aquí su programador (raiz.after): los guardados seguidos se juntan en uno solo.
+        self.programar = None
+        self._guardado_pendiente = False
 
     def guardar(self):
-        ESTADO_RECEPCION.write_text(json.dumps(self.estado, ensure_ascii=False), encoding="utf-8")
+        if self.programar is None:
+            self.guardar_ahora()
+        elif not self._guardado_pendiente:
+            self._guardado_pendiente = True
+            self.programar(800, self.guardar_ahora)
+
+    def guardar_ahora(self):
+        self._guardado_pendiente = False
+        try:
+            ESTADO_RECEPCION.write_text(json.dumps(self.estado, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            logging.getLogger(__name__).warning("No se pudo guardar el estado del menú: %s", e)
 
     def cerrar(self, clave: str):
         """Olvida el paso del menú: el próximo mensaje de este cliente recibe de nuevo el saludo."""
@@ -1080,21 +1135,53 @@ def explicar_error(e: Exception) -> str:
 
 # ---------------------------------------------------------------- WhatsApp
 
+def _tiene(m, campo: str) -> bool:
+    try:
+        return m.HasField(campo)
+    except ValueError:  # campo que no existe en esta versión de WhatsApp
+        return False
+
+
+def desenvolver(m):
+    """Saca el mensaje real de los envoltorios que usan algunos teléfonos (sobre todo Android): mensajes
+    temporales, de "ver una vez", editados o documentos con texto."""
+    for _ in range(5):
+        for campo in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension",
+                      "documentWithCaptionMessage", "editedMessage", "deviceSentMessage"):
+            if _tiene(m, campo):
+                interno = getattr(m, campo).message
+                if interno is not None and interno.ByteSize():
+                    m = interno
+                    break
+        else:
+            return m
+    return m
+
+
 def texto_del_mensaje(msg) -> str:
-    m = msg.Message
+    m = desenvolver(msg.Message)
+    if _tiene(m, "protocolMessage") and _tiene(m.protocolMessage, "editedMessage"):
+        m = desenvolver(m.protocolMessage.editedMessage)  # el cliente editó su mensaje
     if m.conversation:
         return m.conversation
     if m.extendedTextMessage.text:
         return m.extendedTextMessage.text
+    # Respuestas tocando un botón o una lista (algunas versiones de WhatsApp las envían así).
+    for campo, atributo in (("buttonsResponseMessage", "selectedDisplayText"), ("listResponseMessage", "title"),
+                            ("templateButtonReplyMessage", "selectedDisplayText")):
+        if _tiene(m, campo) and getattr(getattr(m, campo), atributo, ""):
+            return getattr(getattr(m, campo), atributo)
+    if _tiene(m, "contactMessage"):
+        return f"[El cliente envió un contacto] {m.contactMessage.displayName}"
     for tipo, nombre in (("imageMessage", "una imagen"), ("videoMessage", "un vídeo"), ("documentMessage", "un documento")):
-        if m.HasField(tipo):
+        if _tiene(m, tipo):
             pie = getattr(m, tipo).caption
             return f"[El cliente envió {nombre}]" + (f" {pie}" if pie else "")
-    if m.HasField("audioMessage"):
+    if _tiene(m, "audioMessage"):
         return "[El cliente envió una nota de voz]"
-    if m.HasField("stickerMessage"):
+    if _tiene(m, "stickerMessage"):
         return "[El cliente envió un sticker]"
-    if m.HasField("locationMessage"):
+    if _tiene(m, "locationMessage") or _tiene(m, "liveLocationMessage"):
         return "[El cliente envió una ubicación]"
     return ""
 
@@ -1130,7 +1217,7 @@ class Chat:
 
     def a_dict(self) -> dict:
         return {"user": self.jid.User, "server": self.jid.Server, "nombre": self.nombre,
-                "historial": [asdict(m) for m in self.historial], "borrador": self.borrador, "origen": self.origen,
+                "historial": [dict(vars(m)) for m in self.historial], "borrador": self.borrador, "origen": self.origen,
                 "urgente": self.urgente, "pendiente": self.pendiente, "fecha": self.fecha,
                 "respondido_en": self.respondido_en, "cierre_preguntado": self.cierre_preguntado, "manual": self.manual}
 
@@ -1153,7 +1240,10 @@ def cargar_conversaciones() -> dict[str, Chat]:
 
 
 def guardar_conversaciones(chats: list[Chat]) -> None:
-    CONVERSACIONES.write_text(json.dumps([c.a_dict() for c in chats], ensure_ascii=False), encoding="utf-8")
+    # Se escribe en un archivo aparte y luego se reemplaza: un corte a mitad de camino no daña las conversaciones.
+    temporal = CONVERSACIONES.with_suffix(".tmp")
+    temporal.write_text(json.dumps([c.a_dict() for c in chats], ensure_ascii=False), encoding="utf-8")
+    os.replace(temporal, CONVERSACIONES)
 
 
 def limpiar_sesion(forzar: bool = False):
@@ -1227,6 +1317,12 @@ class Puente:
 
         @self.cliente.event(MessageEv)
         def _mensaje(_c, msg: MessageEv):
+            try:
+                recibir(msg)
+            except Exception:  # noqa: BLE001 - un mensaje raro no debe frenar los demás
+                logging.getLogger(__name__).exception("No se pudo leer un mensaje entrante")
+
+        def recibir(msg):
             origen = msg.Info.MessageSource
             # Solo chats individuales: se ignoran grupos, estados y canales.
             if origen.IsGroup or origen.Chat.Server not in ("s.whatsapp.net", "lid"):
@@ -1244,6 +1340,11 @@ class Puente:
                     eventos.put(("voto", (origen.Chat, nombre, None)))
                 return
             texto = texto_del_mensaje(msg)
+            if not texto:
+                tipos = [d.name for d, _v in msg.Message.ListFields()]
+                if not any(t in tipos for t in ("reactionMessage", "protocolMessage", "senderKeyDistributionMessage",
+                                                "messageContextInfo", "pollUpdateMessage")) or len(tipos) > 1:
+                    logging.getLogger(__name__).info("Mensaje sin texto de +%s (tipo: %s)", origen.Chat.User, tipos)
             if texto:
                 nombre = msg.Info.Pushname or f"+{origen.Chat.User}"
                 alterno = origen.SenderAlt if origen.SenderAlt.User else None  # el mismo cliente con número o LID
@@ -1370,6 +1471,7 @@ class App:
         self._dibujado: tuple = (None, 0, 0)  # (chat que se ve, su id, cuántos mensajes tiene dibujados)
         self._borrador_mostrado: tuple | None = None
         self._tarjetas: dict[str, dict] = {}  # tarjetas de la lista de chats, por clave
+        self._tarjetas_libres: list[dict] = []  # tarjetas guardadas para reutilizar
         self._lista_vacia: ctk.CTkLabel | None = None
         self._ver_todo = 0  # id del chat en el que se pidió ver también los mensajes anteriores
         self.ventana_qr: ctk.CTkToplevel | None = None
@@ -1377,8 +1479,12 @@ class App:
         self.respuestas = cargar_respuestas()
         self.editor: EditorRespuestas | None = None
         self.recepcion = Recepcion(cargar_menu())
+        self.recepcion.programar = raiz.after
         self.editor_menu: EditorMenu | None = None
         self.envios: queue.Queue = queue.Queue()  # mensajes automáticos del menú, se envían en orden
+        self.cola_ia: queue.Queue = queue.Queue()  # borradores pendientes de redactar con Gemini
+        for _ in range(2):
+            threading.Thread(target=self._redactor_ia, daemon=True).start()
 
         raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
         raiz.geometry("1240x780")
@@ -1467,6 +1573,12 @@ class App:
                                text_color=LATERAL_ACENTO, anchor="w", cursor="hand2")
         cambiar.pack(fill="x")
         cambiar.bind("<Button-1>", lambda _e: self.cambiar_clave_gemini())
+        self.info_version = ctk.CTkLabel(pie, text=f"Versión {VERSION} · Buscar actualizaciones",
+                                         font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
+                                         text_color=LATERAL_SUAVE, anchor="w", cursor="hand2")
+        self.info_version.pack(fill="x")
+        self.info_version.bind("<Button-1>", lambda _e: self.revisar_actualizacion(avisar=True))
+        self.raiz.after(15000, self.revisar_actualizacion)
         fila_fondo = ctk.CTkFrame(pie, fg_color="transparent")
         fila_fondo.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(fila_fondo, text="Fondo", font=fuente(11), text_color=LATERAL_SUAVE).pack(side="left", padx=(0, 8))
@@ -1566,13 +1678,25 @@ class App:
     # ---- eventos desde los hilos de WhatsApp y Gemini
 
     def procesar_eventos(self):
+        """Atiende lo que llega de WhatsApp y de Gemini. Nunca se detiene: un error en un mensaje se anota en el
+        registro y se sigue con los demás (antes, un solo error dejaba al asistente sin procesar nada más)."""
+        vigilar_bloqueos()
+        limite = time.perf_counter() + 0.05  # tandas cortas: con muchos mensajes juntos la ventana sigue respondiendo
+        quedan = False
         try:
-            while True:
-                tipo, datos = self.eventos.get_nowait()
-                getattr(self, f"_ev_{tipo}")(datos)
-        except queue.Empty:
-            pass
-        self.raiz.after(150, self.procesar_eventos)
+            while time.perf_counter() < limite:
+                try:
+                    tipo, datos = self.eventos.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    getattr(self, f"_ev_{tipo}")(datos)
+                except Exception:  # noqa: BLE001 - se registra y se sigue
+                    logging.getLogger(__name__).exception("Error al procesar el evento %s", tipo)
+            else:
+                quedan = True
+        finally:
+            self.raiz.after(10 if quedan else 100, self.procesar_eventos)
 
     def poner_estado(self, texto: str, color: str = LATERAL_ACENTO):
         self.estado.configure(text=f"●  {texto}", text_color=color)
@@ -1632,6 +1756,68 @@ class App:
         self.info_gemini.configure(text="IA con errores", text_color="#FDA29B")
         messagebox.showerror("Gemini", texto + "\n\nSi la clave está mal escrita, use \"🔑 Cambiar clave de Gemini\" "
                              "(abajo a la izquierda).")
+
+    def revisar_actualizacion(self, avisar: bool = False):
+        """Pregunta en segundo plano si hay una versión nueva (al abrir y cada 6 horas)."""
+        if not avisar:
+            self.raiz.after(6 * 3600 * 1000, self.revisar_actualizacion)
+
+        def trabajo():
+            try:
+                self.eventos.put(("actualizacion", (buscar_actualizacion(), avisar, None)))
+            except Exception as e:  # noqa: BLE001 - sin internet o sin publicaciones: no es grave
+                self.eventos.put(("actualizacion", (None, avisar, str(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _ev_actualizacion(self, datos):
+        nueva, avisar, error = datos
+        if nueva:
+            version, enlace = nueva
+            self.info_version.configure(text=f"⬆ Hay una versión nueva ({version}): instalar", text_color=LATERAL_ACENTO)
+            self.info_version.bind("<Button-1>", lambda _e: self.instalar_actualizacion(version, enlace))
+            if avisar:
+                self.instalar_actualizacion(version, enlace)
+        elif avisar:
+            if error:
+                messagebox.showinfo("Actualizaciones", f"No se pudo consultar si hay versiones nuevas.\n\n"
+                                    f"Revise la conexión a internet. Si el repositorio de GitHub es privado, las "
+                                    f"actualizaciones se instalan con el instalador nuevo, encima del actual.\n\n({error[:120]})")
+            else:
+                messagebox.showinfo("Actualizaciones", f"Ya tiene la versión más reciente ({VERSION}).")
+
+    def instalar_actualizacion(self, version: str, enlace: str):
+        if not messagebox.askyesno("Actualización disponible",
+                                   f"Hay una versión nueva del asistente ({version}).\n\nSe descargará e instalará; el "
+                                   "asistente se cerrará un momento y se abrirá solo. Se conservan su menú, respuestas, "
+                                   "clave y WhatsApp vinculado.\n\n¿Actualizar ahora?"):
+            return
+        self.info_version.configure(text="⬇ Descargando la actualización…")
+
+        def trabajo():
+            import tempfile
+            import urllib.request
+
+            try:
+                destino = Path(tempfile.gettempdir()) / f"Instalar_AsistenteVet_{version}.exe"
+                pedido = urllib.request.Request(enlace, headers={"User-Agent": "AsistenteVet"})
+                with urllib.request.urlopen(pedido, timeout=120) as r, open(destino, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                self.eventos.put(("actualizacion_lista", (str(destino), None)))
+            except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                self.eventos.put(("actualizacion_lista", (None, str(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _ev_actualizacion_lista(self, datos):
+        ruta, error = datos
+        if error:
+            self.info_version.configure(text=f"Versión {VERSION} · Buscar actualizaciones")
+            messagebox.showerror("Actualización", f"No se pudo descargar la actualización:\n{error[:200]}")
+            return
+        # El instalador cierra el asistente, se instala sin preguntar nada y lo vuelve a abrir.
+        subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ABRIR=1"], close_fds=True)
+        self.raiz.after(500, self.raiz.destroy)
 
     def cambiar_clave_gemini(self):
         clave = ctk.CTkInputDialog(title="Clave de Google Gemini",
@@ -1839,7 +2025,7 @@ class App:
         """Guarda en disco poco después: varios cambios seguidos (p. ej. el saludo y la lista) se escriben una sola vez."""
         if not self._guardado_pendiente:
             self._guardado_pendiente = True
-            self.raiz.after(400, self.guardar_chats_ahora)
+            self.raiz.after(1500, self.guardar_chats_ahora)
 
     def guardar_chats_ahora(self):
         self._guardado_pendiente = False
@@ -2058,15 +2244,26 @@ class App:
         historial = [(m.rol, m.texto) for m in chat.historial[-MAX_HISTORIAL:]]
         referencia = referencia_respuestas(self.respuestas)
 
-        def trabajo():
-            try:
-                self.eventos.put(("borrador", (clave, self.redactor.redactar(historial, notas, referencia), None)))
-            except Exception as e:  # noqa: BLE001 - se muestra al usuario
-                self.eventos.put(("borrador", (clave, "", explicar_error(e))))
-
-        threading.Thread(target=trabajo, daemon=True).start()
+        self.cola_ia.put((clave, historial, notas, referencia))
         if self.actual == clave:
             self.mostrar_borrador()
+
+    def _redactor_ia(self):
+        """Redacta los borradores en fila (2 a la vez). La capa gratuita de Gemini admite pocas solicitudes por
+        minuto: si avisa que hay que esperar (429), se reintenta en lugar de fallar."""
+        while True:
+            clave, historial, notas, referencia = self.cola_ia.get()
+            for intento in range(3):
+                try:
+                    texto = self.redactor.redactar(historial, notas, referencia)
+                    self.eventos.put(("borrador", (clave, texto, None)))
+                    break
+                except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                    if intento < 2 and ("429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)):
+                        time.sleep(20 * (intento + 1))
+                        continue
+                    self.eventos.put(("borrador", (clave, "", explicar_error(e))))
+                    break
 
     def regenerar(self):
         if self.actual:
@@ -2254,13 +2451,25 @@ class App:
         filtro = normalizar(self.buscar.get().strip())
         visibles = [c for c in self.orden if not filtro or filtro in normalizar(self.chats[c].nombre)
                     or filtro.replace("+", "") in self.chats[c].numero]
+        # Con cientos de chats abiertos solo se dibujan los más recientes; los demás se encuentran con la búsqueda.
+        ocultos = max(0, len(visibles) - MAX_TARJETAS)
+        visibles = visibles[:MAX_TARJETAS]
         self.contador.configure(text=str(len(self.orden)))
         if self._lista_vacia is not None:
             self._lista_vacia.destroy()
             self._lista_vacia = None
+        if ocultos:
+            self._lista_vacia = ctk.CTkLabel(self.lista, text=f"… y {ocultos} conversación(es) más.\nBúsquelas por nombre "
+                                             "o número.", font=fuente(11), text_color=LATERAL_SUAVE, justify="center")
+            self._lista_vacia.grid(row=MAX_TARJETAS, column=0, pady=12)
         # Tarjetas de chats que ya no se muestran (finalizados, filtrados o reemplazados por una conversación nueva).
-        for clave in [c for c, t in self._tarjetas.items() if c not in visibles or t["chat"] is not self.chats.get(c)]:
-            self._tarjetas.pop(clave)["marco"].destroy()
+        # Sus tarjetas se guardan para reutilizarlas: crear tarjetas nuevas es lo más lento de la lista.
+        quedan = set(visibles)
+        for clave in [c for c, t in self._tarjetas.items() if c not in quedan or t["chat"] is not self.chats.get(c)]:
+            t = self._tarjetas.pop(clave)
+            t["marco"].grid_remove()
+            t["valores"].pop("fila", None)
+            self._tarjetas_libres.append(t)
         if not visibles:
             texto = ("Sin resultados para la búsqueda." if self.orden else
                      "Sin conversaciones abiertas\n\nLos mensajes nuevos\naparecerán aquí.")
@@ -2270,7 +2479,7 @@ class App:
             return
         for i, clave in enumerate(visibles):
             chat = self.chats[clave]
-            t = self._tarjetas.get(clave) or self._crear_tarjeta(clave, chat)
+            t = self._tarjetas.get(clave) or self._tomar_tarjeta(clave, chat)
             fondo = LATERAL_ELEGIDO if clave == self.actual else LATERAL
             ultimo = next((m for m in reversed(chat.historial) if m.rol != "sistema"), None)
             vista = ""
@@ -2289,7 +2498,7 @@ class App:
                 t["foto"].destroy()
                 t["foto"] = avatar(t["marco"], chat.nombre, fondo, 44)
                 t["foto"].grid(row=0, column=0, rowspan=3, padx=(10, 12), pady=10)
-                t["foto"].bind("<Button-1>", lambda _e, c=clave: self.abrir(c))
+                t["foto"].bind("<Button-1>", lambda _e, t=t: self.abrir(t["clave"]))
             elif viejos.get("fondo") != fondo:
                 t["foto"].configure(bg=fondo)
             if viejos.get("fondo") != fondo:
@@ -2304,11 +2513,20 @@ class App:
         if self.actual in self.chats:  # el estado del encabezado cambia con la lista (p. ej. "Redactando...")
             self._dibujar_cabecera(self.chats[self.actual])
 
+    def _tomar_tarjeta(self, clave: str, chat: Chat) -> dict:
+        """Reutiliza una tarjeta guardada (cambiando sus textos) o crea una si no hay."""
+        if not self._tarjetas_libres:
+            return self._crear_tarjeta(clave, chat)
+        t = self._tarjetas_libres.pop()
+        t["clave"], t["chat"] = clave, chat
+        self._tarjetas[clave] = t
+        return t
+
     def _crear_tarjeta(self, clave: str, chat: Chat) -> dict:
         """Tarjeta de un chat en la lista; se crea una vez y luego solo se actualizan sus textos."""
         marco = ctk.CTkFrame(self.lista, fg_color=LATERAL, corner_radius=12, cursor="hand2")
         marco.grid_columnconfigure(1, weight=1)
-        t = {"chat": chat, "marco": marco, "valores": {}}
+        t = {"clave": clave, "chat": chat, "marco": marco, "valores": {}}
         t["foto"] = avatar(marco, chat.nombre, LATERAL, 44)
         t["foto"].grid(row=0, column=0, rowspan=3, padx=(10, 12), pady=10)
         t["nombre"] = ctk.CTkLabel(marco, text=chat.nombre[:24], font=fuente(14, "bold"), text_color=LATERAL_TEXTO,
@@ -2323,7 +2541,7 @@ class App:
         t["valores"]["nombre"] = chat.nombre
 
         def resaltar(_e, encima=True):
-            if clave != self.actual:
+            if t["clave"] != self.actual:
                 color = LATERAL_TARJETA if encima else LATERAL
                 marco.configure(fg_color=color)
                 t["foto"].configure(bg=color)
@@ -2332,7 +2550,7 @@ class App:
         marco.bind("<Enter>", resaltar)
         marco.bind("<Leave>", lambda e: resaltar(e, encima=False))
         for w in (marco, *marco.winfo_children()):
-            w.bind("<Button-1>", lambda _e: self.abrir(clave))
+            w.bind("<Button-1>", lambda _e: self.abrir(t["clave"]))
         self._tarjetas[clave] = t
         return t
 
@@ -2515,10 +2733,18 @@ class App:
         self.aviso.configure(text=f"📋 Copiado: {vista[:45]}{'…' if len(vista) > 45 else ''}", text_color=ACENTO)
 
     def bajar_scroll(self):
-        self.raiz.update_idletasks()
+        """Muestra el último mensaje. Se repite un instante después porque la zona de desplazamiento se ajusta
+        cuando Tk termina de acomodar las burbujas nuevas (si no, el mensaje nuevo quedaba fuera de la vista)."""
         lienzo = getattr(self.burbujas, "_parent_canvas", None)
-        if lienzo is not None:
+        if lienzo is None:
+            return
+
+        def bajar():
+            lienzo.configure(scrollregion=lienzo.bbox("all"))
             lienzo.yview_moveto(1.0)
+
+        self.raiz.after(30, bajar)
+        self.raiz.after(250, bajar)
 
     def mostrar_borrador(self, forzar: bool = True):
         """Pone en el cuadro de respuesta el borrador del chat. Sin `forzar` no toca lo que el personal está
@@ -3166,6 +3392,7 @@ def main():
     # neonize deja su conexión en un hilo que no termina solo: sin esto el proceso queda vivo en segundo
     # plano y al abrir de nuevo el asistente diría que "ya está abierto".
     app.guardar_chats_ahora()  # por si quedó un guardado pendiente
+    app.recepcion.guardar_ahora()
     app.puente.detener()
     logging.shutdown()
     os._exit(0)

@@ -1,0 +1,206 @@
+{
+  "activo": true,
+  "usar_encuestas": false,
+  "saludo": "{saludo}, {nombre} 😊\n\nMuchas gracias por comunicarse con *{negocio}*. Es un gusto saludarle; estamos aquí para cuidar de su mascota y ayudarle en todo lo que necesite. 🐾",
+  "encuesta_servicio": "Para atenderle mejor, cuéntenos por favor: ¿en qué podemos ayudarle hoy?",
+  "servicios": [
+    {
+      "nombre": "Consulta general",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": []
+    },
+    {
+      "nombre": "Revisión de consulta",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": [],
+      "solo_cedula": true
+    },
+    {
+      "nombre": "Vacunas",
+      "flujo": "cita",
+      "aviso": "⌚😇El horarío de vacunas va hasta las 5:00 pm despues de este horario no se colocan vacunas",
+      "opciones": [
+        "Perro",
+        "Gato"
+      ],
+      "pregunta_opciones": "¿Su mascota es perro o gato? 🐶🐱",
+      "etiqueta_opciones": "Especie",
+      "detalles": {
+        "Perro": {
+          "imagen": "imagenes/esquema_vacunacion_perro.jpg",
+          "pie": "📋 Esquema de vacunación canino"
+        },
+        "Gato": {
+          "imagen": "imagenes/esquema_vacunacion_gato.jpg",
+          "pie": "📋 Esquema de vacunación felino"
+        }
+      }
+    },
+    {
+      "nombre": "Exámenes de laboratorio",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": [
+        "Prequirúrgico",
+        "Coprológico",
+        "PCR",
+        "Otro examen"
+      ],
+      "pregunta_opciones": "¿Qué tipo de examen necesita su mascota? 🔬",
+      "etiqueta_opciones": "Examen",
+      "detalles": {
+        "Otro examen": {
+          "pregunta": "Manejamos muchos exámenes 🔬 ¿Nos indica por favor cuál necesita? Así le damos el precio.",
+          "etiqueta": "Examen solicitado"
+        }
+      }
+    },
+    {
+      "nombre": "Lectura o resultado de exámenes",
+      "flujo": "datos",
+      "aviso": "",
+      "opciones": [],
+      "preguntas": [
+        {
+          "pregunta": "¿Qué día nos enviaron o trajeron la *muestra*? 📅",
+          "etiqueta": "Fecha de la muestra"
+        },
+        {
+          "pregunta": "¿Cuál es el *nombre de su mascota*? 🐾",
+          "etiqueta": "Mascota"
+        },
+        {
+          "pregunta": "¿Cuál es el *nombre completo del propietario*? 📝",
+          "etiqueta": "Propietario"
+        }
+      ]
+    },
+    {
+      "nombre": "Cirugías",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": [],
+      "pregunta_adicional": "¿Qué tipo de cirugía necesita su mascota? ✂️",
+      "etiqueta_adicional": "Tipo de cirugía"
+    },
+    {
+      "nombre": "Cita con especialista",
+      "flujo": "cita",
+      "aviso": "📌 Le informamos que para agendar con nuestros especialistas es necesario realizar un *abono del 50%* del valor de la cita.\n\n⚠️ Si no se ve reflejado el abono, no es posible agendar la cita. Nuestro equipo le indicará el valor y cómo realizar el pago.",
+      "opciones": [
+        "Odontología",
+        "Oftalmología",
+        "Neurología",
+        "Nefrología",
+        "Cardiología",
+        "Nutriciónista",
+        "Oncología",
+        "Ortopedia",
+        "Anestesiología",
+        "Dermatología",
+        "Ecografía"
+      ],
+      "pregunta_opciones": "¿Con cuál de nuestros especialistas desea agendar? 👩‍⚕️",
+      "etiqueta_opciones": "Especialidad",
+      "preguntar_control": true
+    },
+    {
+      "nombre": "Corte de uñas",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": []
+    },
+    {
+      "nombre": "Rayos X",
+      "flujo": "cita",
+      "aviso": "📌 Para agendar *Rayos X* es necesario realizar un *abono de $95.000*.\n\n⚠️ Si no se ve reflejado el abono, no es posible agendar la cita. Nuestro equipo le indicará cómo realizar el pago.\n\n🍽️ Le recomendamos traer a su mascota *en ayunas*, por si es necesario sedarla para tomar las imágenes.",
+      "opciones": []
+    },
+    {
+      "nombre": "Certificado veterinario",
+      "flujo": "cita",
+      "opciones": [
+        "Viaje nacional",
+        "Viaje internacional",
+        "Viaje a la Unión Europea"
+      ],
+      "pregunta_opciones": "¿Para qué tipo de viaje necesita el certificado? ✈️",
+      "etiqueta_opciones": "Tipo de viaje",
+      "detalles": {
+        "Viaje nacional": {
+          "indicaciones": "📋 *Requisitos para viaje nacional:*\n\n✅ Su mascota debe tener las *vacunas* y el *desparasitante* al día.\n📅 El certificado se debe solicitar de *dos a tres días antes* del viaje."
+        },
+        "Viaje internacional": {
+          "indicaciones": "📋 *Requisitos para viaje internacional:*\n\n1️⃣ Estar previamente inscrito en el sistema *SISPAP del ICA*, para poder subir el certificado al sistema.\n\n2️⃣ La mascota debe estar sana: sin heridas, sin estar en tratamiento y con el *carnet de vacunas al día* (la última vacuna debe aplicarse al menos *10 días antes* del viaje).\n\n3️⃣ Cumplir con los requisitos que pide *SENASA*. Los encuentra en su página web:\nhttps://www.argentina.gob.ar/senasa/informacion-al-viajero/ingresar-o-regresar-al-pais/ingresos-con-perros-yo-gatos"
+        },
+        "Viaje a la Unión Europea": {
+          "indicaciones": "🇪🇺 *¿Viaja con su mascota a un país miembro de la Unión Europea?*\n\nEl proceso no es difícil, pero dura *entre tres y cuatro meses* según el caso de la mascota. La Unión Europea no permite la entrada de mascotas en plazos más cortos.\n\nSu mascota (perro o gato) necesita:\n\n• *Microchip de 15 dígitos.*\n• Una vez implantado el microchip, *vacuna contra la rabia unidosis* (no sirve la séxtuple canina ni la triple felina + rabia), aplicada hace no menos de tres meses; de lo contrario necesita una nueva vacuna.\n• *Test de anticuerpos de rabia en sangre*, que se toma 30 días después de la vacunación (o de inmediato si ya fue aplicada). El resultado tarda 30 días en llegar, y desde la toma de la muestra inicia una *cuarentena de 90 días* en la que la mascota no debe viajar.\n• Si el resultado es satisfactorio, la mascota tiene vía libre para entrar a la UE una vez termine esa cuarentena de 90 días.\n• *Certificado veterinario de salud*, que se expide máximo *5 días antes* del viaje."
+        }
+      },
+      "pregunta_adicional": "¿Qué día tiene programado el viaje? 📅\n(Por ejemplo: 15 de enero)",
+      "etiqueta_adicional": "Fecha de viaje",
+      "aviso": "📌 Para agendar la cita del certificado veterinario es necesario realizar un *abono*.\n\n⚠️ Si no se ve reflejado el abono, no es posible agendar la cita. Nuestro equipo le indicará el valor y cómo realizar el pago."
+    },
+    {
+      "nombre": "Solicitar historia clínica",
+      "flujo": "cita",
+      "aviso": "",
+      "opciones": [],
+      "solo_cedula": true
+    },
+    {
+      "nombre": "Productos de la tienda",
+      "flujo": "producto",
+      "aviso": "",
+      "opciones": []
+    },
+    {
+      "nombre": "Otra consulta",
+      "flujo": "humano",
+      "aviso": "",
+      "opciones": []
+    }
+  ],
+  "intro_historia": "¡Con mucho gusto le ayudamos con *{servicio}*! 🩺",
+  "encuesta_historia": "Para brindarle una mejor atención, ¿nos podría indicar si su mascota ya cuenta con *historia clínica* en {negocio}? 📋",
+  "pedir_cedula": "¡Qué bueno tenerles de nuevo! 😊 Para ubicar la historia clínica, ¿nos regala por favor el número de *cédula del propietario*?",
+  "pedir_paciente": "Muchas gracias. ¿Y cómo se llama su mascota? 🐶🐱",
+  "datos_nuevo": "¡Bienvenidos! Será un gusto conocerles y atender a su mascota por primera vez 💚\n\nTan amable nos regala unos datos para crear la historia clínica y agendar la cita. Le iré preguntando uno por uno, es muy rápido 😊",
+  "nuevo_mascota": "¿Cuál es el *nombre de su mascota*? 🐾",
+  "nuevo_especie": "¿{mascota} es perro o gato?\n\n1️⃣  Perro 🐶\n2️⃣  Gato 🐱",
+  "nuevo_sexo": "¿{mascota} es macho o hembra?\n\n1️⃣  Macho\n2️⃣  Hembra",
+  "nuevo_raza": "¿De qué *raza* es {mascota}? (Si no sabe, puede escribir \"criollo\")",
+  "nuevo_color": "¿De qué *color* es {mascota}?",
+  "nuevo_edad": "¿Cuál es la *fecha de nacimiento* o la *edad aproximada* de {mascota}?",
+  "nuevo_propietario": "Ahora los datos del propietario 📝 ¿Nos regala su *nombre completo*?",
+  "nuevo_cedula": "¿Cuál es su número de *cédula*?",
+  "nuevo_direccion": "¿Cuál es su *dirección*?",
+  "nuevo_telefonos": "¿A qué *número(s) de teléfono* le podemos contactar?",
+  "nuevo_correo": "¿Cuál es su *correo electrónico*? 📧",
+  "nuevo_familiar": "Por último, ¿nos regala el *nombre y teléfono de un familiar* como contacto adicional?",
+  "dato_invalido": "Disculpe 🙏 este dato es necesario para crear la historia clínica. {ayuda}",
+  "pregunta_producto": "¡Con gusto! ¿Qué producto está buscando? Puede escribirnos el nombre o la marca, o enviarnos una foto 📷",
+  "otra_consulta": "Con mucho gusto. Cuéntenos su consulta y en un momento le respondemos 😊",
+  "final": "¡Muchas gracias, {nombre}! Ya recibimos su solicitud de *{servicio}*. En un momento una persona de nuestro equipo le escribe para confirmar todos los detalles. 🐾",
+  "opcion_invalida": "Disculpe, no logré identificar su respuesta 🙏 ¿Nos ayuda respondiendo solo con el número de la opción?",
+  "cedula_invalida": "Disculpe, no logré identificar la cédula 🙏 ¿Nos la puede escribir solo con números, por favor?",
+  "minutos_cierre": 10,
+  "pregunta_cierre": "{nombre}, ¿hay algo más en lo que podamos ayudarle? 😊\n\n1️⃣  No, eso es todo. ¡Gracias!\n2️⃣  Sí, tengo otra consulta",
+  "despedida": "¡Fue un gusto atenderle, {nombre}! 😊\n\nGracias por confiar en *{negocio}* el cuidado de su mascota. Les deseamos un feliz resto de día 🐾\n\nRecuerde que puede escribirnos cuando lo necesite; siempre estaremos aquí para ayudarle. 💚",
+  "continuar": "¡Claro que sí! Con mucho gusto le seguimos ayudando 😊",
+  "nueva_solicitud": "¡Con mucho gusto le ayudamos, {nombre}! 😊",
+  "palabras_urgencia": [
+    "urgencia",
+    "urgente",
+    "emergencia",
+    "atropell",
+    "envenen",
+    "convulsion",
+    "sangra",
+    "no respira",
+    "se esta muriendo"
+  ],
+  "pedir_cedula_revision": "Para ubicar la historia clínica, ¿nos regala por favor el número de *cédula del propietario*? 📋"
+}

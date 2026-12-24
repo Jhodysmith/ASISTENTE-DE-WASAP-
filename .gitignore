@@ -1,0 +1,25 @@
+# Claves y configuración privada
+.env
+
+# Entorno de Python y cachés
+.venv/
+__pycache__/
+*.pyc
+
+# Registro (contiene números y mensajes de clientes)
+*.log
+
+# Sesión de WhatsApp y conversaciones (por si se copian aquí; normalmente están en %LOCALAPPDATA%\AsistenteWhatsApp)
+*.sqlite3
+*.sqlite3.*
+conversaciones.json
+recepcion.json
+contactos_manuales.json
+
+# Herramientas aparte, con su propio repositorio
+claude-mem/
+omniroute/
+
+# Imágenes propias de la clínica (se conserva la carpeta)
+imagenes/*
+!imagenes/.gitkeep

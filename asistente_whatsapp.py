@@ -1,0 +1,3123 @@
+"""Asistente gratuito para responder mensajes de WhatsApp de forma formal y educada.
+
+- Se vincula a tu WhatsApp escaneando un código QR (como WhatsApp Web).
+- Cuando llega un mensaje, Google Gemini (capa gratuita) redacta una respuesta.
+- Tú revisas el borrador, lo editas si quieres y pulsas "Enviar". Nada se envía sin tu aprobación.
+
+Configuración: copia .env.example a .env y pon tu GEMINI_API_KEY (gratis en https://aistudio.google.com/apikey).
+Inicio: doble clic en iniciar.bat
+"""
+
+import os
+import sys
+from pathlib import Path
+
+# Sin consola (pythonw) no hay stdout/stderr y las librerías fallan al escribir: se usa un archivo de log.
+if sys.stdout is None or sys.stderr is None:
+    sys.stdout = sys.stderr = open(Path(__file__).resolve().parent / "asistente.log", "a", encoding="utf-8", buffering=1)
+
+import hashlib
+import json
+import logging
+import queue
+import re
+import shutil
+import sqlite3
+import threading
+import time
+import tkinter as tk
+import unicodedata
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+import qrcode
+from PIL import Image
+
+from google import genai
+from google.genai import errors, types
+from neonize.client import NewClient
+from neonize.events import ConnectedEv, DisconnectedEv, LoggedOutEv, MessageEv, PairStatusEv
+from neonize.utils import build_jid
+from neonize.utils.enum import ChatPresence, ChatPresenceMedia, VoteType
+
+try:  # efecto translúcido de Windows 11 (opcional)
+    import pywinstyles
+except ImportError:
+    pywinstyles = None
+
+CARPETA = Path(__file__).resolve().parent
+# Registro detallado de la conexión con WhatsApp (va a la consola o a asistente.log).
+logging.getLogger("neonize.utils.log").setLevel(logging.INFO)
+# La sesión se guarda fuera de OneDrive: la sincronización puede bloquear la base de datos mientras se usa.
+SESION = Path(os.environ.get("LOCALAPPDATA", CARPETA)) / "AsistenteWhatsApp" / "whatsapp_sesion.sqlite3"
+SESION.parent.mkdir(parents=True, exist_ok=True)
+MAX_HISTORIAL = 20  # mensajes recientes de cada chat que se envían a Gemini como contexto
+MENSAJES_VISIBLES = 30  # mensajes que se dibujan al abrir un chat (los anteriores, con "Ver mensajes anteriores")
+RESPUESTAS = CARPETA / "respuestas.json"
+MENU = CARPETA / "menu.json"
+ESTADO_RECEPCION = SESION.parent / "recepcion.json"  # en qué paso del menú está cada cliente hoy
+CONVERSACIONES = SESION.parent / "conversaciones.json"  # chats abiertos, se conservan al reiniciar
+CONTACTOS_MANUALES = SESION.parent / "contactos_manuales.json"  # contactos a los que nunca se responde solo
+
+
+def cargar_env(ruta: Path) -> None:
+    """Carga variables simples CLAVE=valor desde un archivo .env (sin sobrescribir las existentes)."""
+    if not ruta.exists():
+        return
+    for linea in ruta.read_text(encoding="utf-8").splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith("#") or "=" not in linea:
+            continue
+        clave, valor = linea.split("=", 1)
+        os.environ.setdefault(clave.strip(), valor.strip().strip('"').strip("'"))
+
+
+cargar_env(CARPETA / ".env")
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+NOMBRE_NEGOCIO = os.environ.get("NOMBRE_NEGOCIO", "la clínica")
+TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
+FIRMA = os.environ.get("FIRMA", "")
+INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
+
+def guardar_en_env(clave: str, valor: str) -> None:
+    """Cambia (o añade) CLAVE=valor en el archivo .env, conservando el resto del archivo."""
+    ruta = CARPETA / ".env"
+    lineas = ruta.read_text(encoding="utf-8").splitlines() if ruta.exists() else []
+    nueva = f"{clave}={valor}"
+    for i, linea in enumerate(lineas):
+        if linea.strip().startswith(f"{clave}="):
+            lineas[i] = nueva
+            break
+    else:
+        lineas.append(nueva)
+    ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    os.environ[clave] = valor
+
+
+def instrucciones() -> str:
+    """Instrucciones para la IA; se generan cada vez para usar el nombre actual de la clínica."""
+    return f"""Eres el asistente de atención al cliente de {NOMBRE_NEGOCIO}, una {TIPO_NEGOCIO}. \
+Redactas respuestas a mensajes de WhatsApp que el personal revisará antes de enviar.
+
+Estilo:
+- Siempre muy formal, cordial y educado. Trata al cliente de "usted".
+- Saludo cortés al inicio y despedida amable al final.
+- Claro y breve, como corresponde a WhatsApp: normalmente de 2 a 5 frases. Sin markdown, \
+sin asteriscos ni listas con viñetas; texto plano listo para enviar.
+- Responde en el mismo idioma en que escribe el cliente.
+- Si el cliente está molesto, muestra comprensión y disculpas sinceras sin ponerte a la defensiva.
+
+Contenido:
+- Usa solo la información de la conversación, las notas del personal y los datos del negocio. \
+No inventes precios, horarios, disponibilidad ni diagnósticos. Si falta un dato necesario, \
+escribe un marcador entre corchetes, por ejemplo [hora de la cita], para que el personal lo complete.
+- Si el mensaje describe un posible problema de salud urgente de un animal, recomienda con amabilidad \
+acudir o llamar a la clínica cuanto antes; no des diagnósticos ni tratamientos por mensaje.
+{f"- Termina con esta firma: {FIRMA}" if FIRMA else ""}
+
+Devuelve únicamente el texto de la respuesta, sin comentarios adicionales.
+{f"{chr(10)}Datos del negocio:{chr(10)}{INFO_NEGOCIO}" if INFO_NEGOCIO else ""}"""
+
+ctk.set_appearance_mode("dark")  # controles con colores por defecto (campos, listas) en tema oscuro
+
+# Paleta de la interfaz. Con el fondo translúcido, Windows SUMA estos colores a lo que hay detrás de la ventana:
+# los tonos oscuros se ven como vidrio y los claros quedan nítidos. Por eso: textos claros sobre rellenos oscuros,
+# y nunca rellenos brillantes con texto blanco (sobre un fondo claro se lavarían y el texto desaparecería).
+FONDO = "#0E1A21"
+PANEL = "#16242C"
+FONDO_CHAT = "#0A1419"
+ACENTO = "#5EEAD4"  # texto, íconos y bordes destacados
+RELLENO = "#0F5A52"  # relleno de botones principales y elementos seleccionados
+RELLENO_HOVER = "#137067"
+BURBUJA_CLIENTE = "#1E2D36"
+BURBUJA_NEGOCIO = "#0F3F3A"
+TEXTO = "#FFFFFF"
+TEXTO_SUAVE = "#C3D2D9"
+BORDE = "#3A4E59"
+SELECCION = "#123F3B"
+AVATARES = ["#9A3B2F", "#8A5A12", "#1F6B3E", "#2A4E8C", "#5B3D99", "#8C2F5A", "#0E6676", "#8F4520"]
+# Barra lateral
+LATERAL = "#000000"  # negro puro = vidrio: deja ver el fondo translúcido de la ventana
+LATERAL_TARJETA = "#163A48"
+LATERAL_ELEGIDO = "#1E4D5E"
+LATERAL_TEXTO = "#FFFFFF"
+LATERAL_SUAVE = "#C3D2D9"
+LATERAL_ACENTO = "#5EEAD4"
+# Etiquetas de estado de cada conversación: (fondo en la barra oscura, texto en la barra oscura, fondo claro, texto claro)
+ESTADOS = {
+    "urgente": ("#4A1D1A", "#FDA29B", "#FEF3F2", "#B42318"),
+    "pendiente": ("#4A3A12", "#FDB022", "#FFFAEB", "#B54708"),
+    "redactando": ("#12433F", "#5EDBC8", "#E6F4F1", "#0E7A6E"),
+    "manual": ("#2B3F48", "#C3D1D7", "#F2F4F7", "#475467"),
+    "cierre": ("#33295A", "#BDB4FE", "#F4F3FF", "#5925DC"),
+    "menu": ("#12433F", "#5EDBC8", "#E6F4F1", "#0E7A6E"),
+    "respondido": ("#173F2C", "#75E0A7", "#ECFDF3", "#067647"),
+}
+
+
+# ---------------------------------------------------------------- Respuestas guardadas
+
+RESPUESTAS_INICIALES = [
+    {
+        "tema": "Horario",
+        "palabras_clave": ["horario", "a que hora", "abren", "cierran", "atienden hoy", "estan abiertos"],
+        "respuesta": "Buenos días. Muchas gracias por comunicarse con nosotros. Nuestro horario de atención es de "
+                     "[lunes a viernes de 9:00 a 19:00] y [sábados de 9:00 a 13:00]. Será un gusto atenderle.",
+    },
+    {
+        "tema": "Ubicación",
+        "palabras_clave": ["direccion", "donde quedan", "ubicacion", "donde estan", "como llego"],
+        "respuesta": "Buenos días. Muchas gracias por escribirnos. Nos encontramos en [dirección de la clínica]. "
+                     "Con gusto le esperamos.",
+    },
+    {
+        "tema": "Agendar cita",
+        "palabras_clave": ["cita", "agendar", "consulta", "turno", "reservar"],
+        "respuesta": "Buenos días. Muchas gracias por comunicarse con nosotros. Con mucho gusto le agendamos una cita. "
+                     "¿Podría indicarnos, por favor, el nombre de su mascota, la especie y el día y la hora de su preferencia?",
+    },
+    {
+        "tema": "Precio vacunas",
+        "palabras_clave": ["vacuna", "vacunas", "vacunacion", "rabia"],
+        "respuesta": "Buenos días. Muchas gracias por su consulta. El valor de la vacuna es de [precio]. "
+                     "Le recomendamos agendar una cita para revisar el plan de vacunación de su mascota. Quedamos atentos.",
+    },
+    {
+        "tema": "Urgencias",
+        "palabras_clave": ["urgencia", "emergencia", "atropell", "envenen", "convulsion", "sangra", "no respira"],
+        "respuesta": "Lamentamos mucho la situación. Por tratarse de una posible urgencia, le rogamos que acuda de inmediato "
+                     "a la clínica o nos llame al [teléfono de urgencias] para atenderle cuanto antes.",
+    },
+]
+
+
+def normalizar(texto: str) -> str:
+    """Minúsculas y sin tildes, para comparar palabras clave sin importar cómo escriba el cliente."""
+    sin_tildes = unicodedata.normalize("NFD", texto.lower())
+    return "".join(c for c in sin_tildes if unicodedata.category(c) != "Mn")
+
+
+def cargar_respuestas() -> list[dict]:
+    if not RESPUESTAS.exists():
+        guardar_respuestas(RESPUESTAS_INICIALES)
+    try:
+        return json.loads(RESPUESTAS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        messagebox.showerror("Respuestas guardadas", f"No se pudo leer {RESPUESTAS.name}. Se usarán las respuestas de ejemplo.")
+        return list(RESPUESTAS_INICIALES)
+
+
+def guardar_respuestas(respuestas: list[dict]) -> None:
+    RESPUESTAS.write_text(json.dumps(respuestas, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def buscar_respuesta(texto: str, respuestas: list[dict], solo_clara: bool = False) -> dict | None:
+    """Devuelve la respuesta guardada que mejor coincide con el mensaje.
+
+    Gana la que tiene más palabras clave en el mensaje; si empatan, la de la palabra clave más larga (más específica).
+    Se descartan las respuestas con alguna palabra de "excluir" en el mensaje (p. ej. los precios de consulta
+    no se usan si preguntan por la vacuna). Con solo_clara=True, devuelve None si hay empate exacto.
+    """
+    mensaje = normalizar(texto)
+
+    def aparece(palabra: str) -> bool:
+        # Debe empezar en un límite de palabra: "cita" no coincide con "felicitaciones".
+        return bool(palabra.strip()) and bool(re.search(r"\b" + re.escape(normalizar(palabra.strip())), mensaje))
+
+    candidatas = []
+    for r in respuestas:
+        if any(aparece(p) for p in r.get("excluir", [])):
+            continue
+        claves = [c for c in r.get("palabras_clave", []) if aparece(c)]
+        if claves:
+            candidatas.append(((len(claves), max(len(c) for c in claves)), not r.get("automatica"), r))
+    if not candidatas:
+        return None
+    # En empate exacto se prefiere la que no es automática: así la revisa el personal antes de enviarla.
+    candidatas.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    if solo_clara and len(candidatas) > 1 and candidatas[0][0] == candidatas[1][0]:
+        return None
+    return candidatas[0][2]
+
+
+def ajustar_saludo(texto: str) -> str:
+    """Cambia "Buenos días/Buenas tardes/Buenas noches" (o {saludo}) por el saludo que corresponde a la hora actual."""
+    texto = texto.replace("{saludo}", saludo_del_momento())
+    return re.sub(r"\b(buen[oa]s?\s+(d[ií]as|tardes|noches)|buen\s+d[ií]a)\b",
+                  lambda m: saludo_del_momento() if m.group(0)[0].isupper() else saludo_del_momento().lower(),
+                  texto, flags=re.IGNORECASE)
+
+
+def referencia_respuestas(respuestas: list[dict]) -> str:
+    if not respuestas:
+        return ""
+    lineas = "\n".join(f"- {r['tema']}: {r['respuesta']}" for r in respuestas)
+    return ("\n\nRespuestas oficiales del negocio. Si el cliente pregunta por alguno de estos temas, "
+            f"usa esta información y no la contradigas:\n{lineas}")
+
+
+# ---------------------------------------------------------------- Menú de bienvenida automático
+
+FLUJOS = {
+    "cita": "Pedir datos del paciente",
+    "producto": "Preguntar qué producto busca",
+    "humano": "Pasar directo al personal",
+    "datos": "Hacer preguntas propias (⚙ Detalles)",
+}
+OPCIONES_HISTORIA = ["Sí, ya tiene historia clínica", "No, sería su primera consulta"]
+OPCIONES_CONTROL = ["Consulta (primera vez)", "Revisión de control (seguimiento)"]
+MAX_OPCIONES_ENCUESTA = 12  # límite de WhatsApp
+NUMEROS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+
+MENU_INICIAL = {
+    "activo": False,
+    "usar_encuestas": False,
+    "saludo": "{saludo}, {nombre} 😊\n\nMuchas gracias por comunicarse con *{negocio}*. Es un gusto saludarle; "
+              "estamos aquí para cuidar de su mascota y ayudarle en todo lo que necesite. 🐾",
+    "encuesta_servicio": "Para atenderle mejor, cuéntenos por favor: ¿en qué podemos ayudarle hoy?",
+    "servicios": [
+        {"nombre": "Consulta general", "flujo": "cita"},
+        {"nombre": "Revisión de consulta", "flujo": "cita", "solo_cedula": True},
+        {"nombre": "Vacunas", "flujo": "cita", "opciones": ["Perro", "Gato"],
+         "pregunta_opciones": "¿Su mascota es perro o gato? 🐶🐱", "etiqueta_opciones": "Especie",
+         "detalles": {"Perro": {"imagen": "imagenes/esquema_vacunacion_perro.jpg", "pie": "📋 Esquema de vacunación canino"},
+                      "Gato": {"imagen": "imagenes/esquema_vacunacion_gato.jpg", "pie": "📋 Esquema de vacunación felino"}}},
+        {"nombre": "Exámenes de laboratorio", "flujo": "cita", "opciones": ["Prequirúrgico", "Coprológico", "PCR", "Otro examen"],
+         "pregunta_opciones": "¿Qué tipo de examen necesita su mascota? 🔬", "etiqueta_opciones": "Examen",
+         "detalles": {"Otro examen": {
+             "pregunta": "Manejamos muchos exámenes 🔬 ¿Nos indica por favor cuál necesita? Así le damos el precio.",
+             "etiqueta": "Examen solicitado"}}},
+        {"nombre": "Lectura o resultado de exámenes", "flujo": "datos", "preguntas": [
+            {"pregunta": "¿Qué día nos enviaron o trajeron la *muestra*? 📅", "etiqueta": "Fecha de la muestra"},
+            {"pregunta": "¿Cuál es el *nombre de su mascota*? 🐾", "etiqueta": "Mascota"},
+            {"pregunta": "¿Cuál es el *nombre completo del propietario*? 📝", "etiqueta": "Propietario"}]},
+        {"nombre": "Cirugías", "flujo": "cita", "pregunta_adicional": "¿Qué tipo de cirugía necesita su mascota? ✂️",
+         "etiqueta_adicional": "Tipo de cirugía"},
+        {"nombre": "Cita con especialista", "flujo": "cita",
+         "aviso": "📌 Le informamos que para agendar con nuestros especialistas es necesario realizar un *abono del 50%* "
+                  "del valor de la cita.\n\n⚠️ Si no se ve reflejado el abono, no es posible agendar la cita. "
+                  "Nuestro equipo le indicará el valor y cómo realizar el pago.",
+         "opciones": ["Odontología", "Oftalmología", "Neurología", "Nefrología", "Cardiología", "Nutrición",
+                      "Oncología", "Ortopedia", "Anestesiología", "Dermatología", "Ecografía"],
+         "pregunta_opciones": "¿Con cuál de nuestros especialistas desea agendar? 👩‍⚕️",
+         "etiqueta_opciones": "Especialidad", "preguntar_control": True},
+        {"nombre": "Corte de uñas", "flujo": "cita"},
+        {"nombre": "Rayos X", "flujo": "cita",
+         "aviso": "📌 Para agendar *Rayos X* es necesario realizar un *abono de $95.000*.\n\n⚠️ Si no se ve reflejado "
+                  "el abono, no es posible agendar la cita. Nuestro equipo le indicará cómo realizar el pago.\n\n"
+                  "🍽️ Le recomendamos traer a su mascota *en ayunas*, por si es necesario sedarla para tomar las imágenes."},
+        {"nombre": "Certificado veterinario", "flujo": "cita",
+         "opciones": ["Viaje nacional", "Viaje internacional", "Viaje a la Unión Europea"],
+         "pregunta_opciones": "¿Para qué tipo de viaje necesita el certificado? ✈️", "etiqueta_opciones": "Tipo de viaje",
+         "pregunta_adicional": "¿Qué día tiene programado el viaje? 📅\n(Por ejemplo: 15 de enero)",
+         "etiqueta_adicional": "Fecha de viaje",
+         "aviso": "📌 Para agendar la cita del certificado veterinario es necesario realizar un *abono*.\n\n⚠️ Si no se "
+                  "ve reflejado el abono, no es posible agendar la cita. Nuestro equipo le indicará el valor y cómo "
+                  "realizar el pago."},
+        {"nombre": "Solicitar historia clínica", "flujo": "cita", "solo_cedula": True},
+        {"nombre": "Productos de la tienda", "flujo": "producto"},
+        {"nombre": "Otra consulta", "flujo": "humano"},
+    ],
+    "intro_historia": "¡Con mucho gusto le ayudamos con *{servicio}*! 🩺",
+    "encuesta_historia": "Para brindarle una mejor atención, ¿nos podría indicar si su mascota ya cuenta con "
+                         "*historia clínica* en {negocio}? 📋",
+    "pedir_cedula": "¡Qué bueno tenerles de nuevo! 😊 Para ubicar la historia clínica, ¿nos regala por favor "
+                    "el número de *cédula del propietario*?",
+    "pedir_paciente": "Muchas gracias. ¿Y cómo se llama su mascota? 🐶🐱",
+    "pedir_cedula_revision": "Para ubicar la historia clínica, ¿nos regala por favor el número de *cédula del propietario*? 📋",
+    "volver_atras": "¡Claro que sí! Regresemos ↩️",
+    "pregunta_control": "¿La cita de *{opcion}* es una consulta de primera vez o una revisión de control (seguimiento)? 🩺",
+    "pista_volver": "↩️ _Si se equivocó de opción, escriba *0* para volver atrás._",
+    "datos_nuevo": "¡Bienvenidos! Será un gusto conocerles y atender a su mascota por primera vez 💚\n\n"
+                   "Tan amable nos regala unos datos para crear la historia clínica y agendar la cita. "
+                   "Le iré preguntando uno por uno, es muy rápido 😊",
+    "nuevo_mascota": "¿Cuál es el *nombre de su mascota*? 🐾",
+    "nuevo_especie": "¿{mascota} es perro o gato?\n\n1️⃣  Perro 🐶\n2️⃣  Gato 🐱",
+    "nuevo_sexo": "¿{mascota} es macho o hembra?\n\n1️⃣  Macho\n2️⃣  Hembra",
+    "nuevo_raza": "¿De qué *raza* es {mascota}? (Si no sabe, puede escribir \"criollo\")",
+    "nuevo_color": "¿De qué *color* es {mascota}?",
+    "nuevo_edad": "¿Cuál es la *fecha de nacimiento* o la *edad aproximada* de {mascota}?",
+    "nuevo_propietario": "Ahora los datos del propietario 📝 ¿Nos regala su *nombre completo*?",
+    "nuevo_cedula": "¿Cuál es su número de *cédula*?",
+    "nuevo_direccion": "¿Cuál es su *dirección*?",
+    "nuevo_telefonos": "¿A qué *número(s) de teléfono* le podemos contactar?",
+    "nuevo_correo": "¿Cuál es su *correo electrónico*? 📧",
+    "nuevo_familiar": "Por último, ¿nos regala el *nombre y teléfono de un familiar* como contacto adicional?",
+    "dato_invalido": "Disculpe 🙏 este dato es necesario para crear la historia clínica. {ayuda}",
+    "pregunta_producto": "¡Con gusto! ¿Qué producto está buscando? Puede escribirnos el nombre o la marca, o enviarnos una foto 📷",
+    "otra_consulta": "Con mucho gusto. Cuéntenos su consulta y en un momento le respondemos 😊",
+    "final": "¡Muchas gracias, {nombre}! Ya recibimos su solicitud de *{servicio}*. En un momento una persona de "
+             "nuestro equipo le escribe para confirmar todos los detalles. 🐾",
+    "opcion_invalida": "Disculpe, no logré identificar su respuesta 🙏 ¿Nos ayuda respondiendo solo con el número de la opción?",
+    "cedula_invalida": "Disculpe, no logré identificar la cédula 🙏 ¿Nos la puede escribir solo con números, por favor?",
+    "minutos_cierre": 10,  # tras responder el personal, minutos sin mensajes del cliente para preguntar si finaliza (0 = no)
+    "pregunta_cierre": "{nombre}, ¿hay algo más en lo que podamos ayudarle? 😊\n\n"
+                       "1️⃣  No, eso es todo. ¡Gracias!\n2️⃣  Sí, tengo otra consulta",
+    "despedida": "¡Fue un gusto atenderle, {nombre}! 😊\n\nGracias por confiar en *{negocio}* el cuidado de su "
+                 "mascota. Les deseamos un feliz resto de día 🐾\n\nRecuerde que puede escribirnos cuando lo "
+                 "necesite; siempre estaremos aquí para ayudarle. 💚",
+    "continuar": "¡Claro que sí! Con mucho gusto le seguimos ayudando 😊",
+    "nueva_solicitud": "¡Con mucho gusto le ayudamos, {nombre}! 😊",
+    "palabras_urgencia": ["urgencia", "urgente", "emergencia", "atropell", "envenen", "convulsion", "sangra",
+                          "no respira", "se esta muriendo"],
+}
+
+
+def cargar_menu() -> dict:
+    if not MENU.exists():
+        guardar_menu(MENU_INICIAL)
+    try:
+        return {**MENU_INICIAL, **json.loads(MENU.read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        messagebox.showerror("Menú de bienvenida", f"No se pudo leer {MENU.name}. El menú automático queda desactivado.")
+        return {**MENU_INICIAL, "activo": False}
+
+
+def guardar_menu(menu: dict) -> None:
+    MENU.write_text(json.dumps(menu, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def saludo_del_momento() -> str:
+    hora = datetime.now().hour
+    return "Buenos días" if hora < 12 else "Buenas tardes" if hora < 19 else "Buenas noches"
+
+
+PALABRAS_NEGOCIO = {"vet", "veterinaria", "veterinario", "veterinary", "clinica", "clinic", "medical", "medica",
+                    "medico", "hospital", "pet", "pets", "shop", "store", "tienda", "almacen", "empresa", "servicios",
+                    "sas", "ltda", "grupo", "centro", "spa", "peluqueria", "agro", "agropecuaria", "drogueria",
+                    "distribuidora", "oficial", "atencion", "ventas"}
+
+
+def parece_negocio(nombre: str) -> bool:
+    """'Vet Medical Bello Clínica Veterinaria' o 'Pet Shop La 80' no son nombres de persona."""
+    palabras = set(re.findall(r"[a-z]+", normalizar(nombre)))
+    propias = {p for p in re.findall(r"[a-z]+", normalizar(NOMBRE_NEGOCIO)) if len(p) >= 3}
+    return bool(palabras & PALABRAS_NEGOCIO) or bool(propias) and propias <= palabras
+
+
+def primer_nombre(nombre: str) -> str:
+    """'Laura Gómez' -> 'Laura'. Si el nombre de WhatsApp no parece de una persona (número, emojis, un negocio),
+    se usa el trato genérico."""
+    if parece_negocio(nombre):
+        return "estimado cliente"
+    for palabra in nombre.split():
+        letras = "".join(c for c in palabra if c.isalpha())
+        if len(letras) >= 2 and letras.lower() not in ("dr", "dra", "sr", "sra", "srta", "don", "dona", "doña"):
+            return letras.capitalize()
+    return "estimado cliente"
+
+
+def con_letras(texto: str, minimo: int = 2) -> str | None:
+    texto = texto.strip()
+    return texto if sum(c.isalpha() for c in texto) >= minimo else None
+
+
+def digitos(texto: str) -> str:
+    return re.sub(r"\D", "", texto)
+
+
+def elegir_entre(texto: str, opciones: dict[str, tuple[str, ...]]) -> str | None:
+    """'1', 'perrito', 'es un perro' -> 'Perro'. Cada opción acepta su número (por orden) o sus palabras."""
+    t = normalizar(texto).strip()
+    for i, (valor, palabras) in enumerate(opciones.items(), 1):
+        if t.startswith(str(i)) or any(re.search(r"\b" + p, t) for p in palabras):
+            return valor
+    return None
+
+
+def validar_nombre_mascota(texto: str) -> str | None:
+    """Un nombre: sin números ni preguntas y de pocas palabras ("Te mando y lo pides?" no es un nombre)."""
+    limpio = texto.strip()
+    if re.search(r"\d", limpio) or len(limpio.split()) > 3:
+        return None
+    return con_letras(limpio)
+
+
+def validar_edad(texto: str) -> str | None:
+    t = normalizar(texto)
+    return texto.strip() if re.search(r"\d", t) or any(p in t for p in ("ano", "mes", "seman", "dia", "cachorr")) else None
+
+
+def validar_correo(texto: str) -> str | None:
+    correo = re.search(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", texto)
+    return correo.group(0).lower() if correo else None
+
+
+# Datos obligatorios de un paciente nuevo, en el orden en que se preguntan:
+# (clave del texto en el menú, nombre en el resumen, validador, ayuda si el dato no es válido)
+CAMPOS_NUEVO = [
+    ("nuevo_mascota", "Mascota", validar_nombre_mascota, "¿Nos escribe solo el nombre de su mascota?"),
+    ("nuevo_especie", "Especie", lambda t: elegir_entre(t, {"Perro": ("perr", "can"), "Gato": ("gat", "felin")}),
+     "Responda *1* si es perro o *2* si es gato."),
+    ("nuevo_sexo", "Sexo", lambda t: elegir_entre(t, {"Macho": ("mach",), "Hembra": ("hembr",)}),
+     "Responda *1* si es macho o *2* si es hembra."),
+    ("nuevo_raza", "Raza", con_letras, "¿Nos escribe la raza? Si no la sabe, puede escribir \"criollo\"."),
+    ("nuevo_color", "Color", con_letras, "¿Nos escribe el color de su mascota?"),
+    ("nuevo_edad", "Edad / nacimiento", validar_edad, "Puede escribir la fecha (ej. 15/03/2022) o la edad (ej. 2 años)."),
+    ("nuevo_propietario", "Propietario", lambda t: t.strip() if len(re.findall(r"[^\W\d_]{2,}", t)) >= 2 else None,
+     "¿Nos escribe su nombre y apellido completos?"),
+    ("nuevo_cedula", "Cédula", lambda t: digitos(t) if 5 <= len(digitos(t)) <= 12 else None,
+     "¿Nos escribe la cédula solo con números?"),
+    ("nuevo_direccion", "Dirección", lambda t: t.strip() if len(t.strip()) >= 5 else None,
+     "¿Nos escribe su dirección completa?"),
+    ("nuevo_telefonos", "Teléfonos", lambda t: t.strip() if len(digitos(t)) >= 7 else None,
+     "¿Nos escribe un número de teléfono completo?"),
+    ("nuevo_correo", "Correo", validar_correo, "¿Nos escribe un correo válido? (ej. nombre@gmail.com)"),
+    ("nuevo_familiar", "Familiar de contacto", lambda t: t.strip() if con_letras(t) and len(digitos(t)) >= 7 else None,
+     "Necesitamos el *nombre* y el *teléfono* del familiar en el mismo mensaje."),
+]
+
+
+PALABRAS_DESPEDIDA = ("finalizar", "terminar", "chao", "adios", "hasta luego", "hasta pronto", "eso es todo")
+PALABRAS_SOLICITUD = ("agendar", "cita", "servicio", "necesito una consulta", "quiero una consulta", "solicitar")
+PALABRAS_SALUDO = {"hola", "holi", "buenas", "buenos", "buen", "dia", "dias", "tardes", "noches", "saludos", "que",
+                   "tal", "como", "esta", "estan", "muy", "doctor", "doctora", "dra", "dr"}
+
+
+def es_saludo(t: str) -> bool:
+    """'Hola', 'hola buenas tardes!!' -> True. 'Hola, ya está lista mi mascota' -> False (dice algo más)."""
+    palabras = re.sub(r"(.)\1+", r"\1", re.sub(r"[^a-z ]", " ", t)).split()  # "holaaa" -> "hola"
+    return bool(palabras) and palabras[0] in PALABRAS_SALUDO and all(p in PALABRAS_SALUDO for p in palabras)
+
+
+def numero_emoji(n: int) -> str:
+    """1 -> 1️⃣, 10 -> 🔟, 11 -> 1️⃣1️⃣."""
+    return NUMEROS[n - 1] if n <= len(NUMEROS) else "".join(NUMEROS[int(d) - 1] if d != "0" else "0️⃣" for d in str(n))
+
+
+def elegir_opcion(t: str, opciones: list[str]) -> str | None:
+    """'3', 'cardio', 'cita con cardiología' -> 'Cardiología'."""
+    numero = re.match(r"\s*(\d+)", t)
+    if numero:
+        i = int(numero.group(1))
+        return opciones[i - 1] if 1 <= i <= len(opciones) else None
+    exactas = [o for o in opciones if normalizar(o) in t]
+    if len(exactas) == 1:
+        return exactas[0]
+    palabras = [p for p in re.findall(r"[a-z]+", t) if len(p) >= 3]
+
+    def parecidas(p: str, w: str) -> bool:
+        # "gatica" ~ "gato", "oftamologo" ~ "oftalmologia", "europeo" ~ "europea": mismo comienzo de palabra.
+        return len(os.path.commonprefix([p, w])) >= min(4, len(w) - 1)
+
+    puntos = {o: sum(1 for w in re.findall(r"[a-z]+", normalizar(o)) if len(w) >= 3
+                     and any(parecidas(p, w) for p in palabras)) for o in opciones}
+    mejor = max(puntos.values(), default=0)
+    ganadoras = [o for o, n in puntos.items() if n == mejor]
+    return ganadoras[0] if mejor and len(ganadoras) == 1 else None
+
+
+def huella_opcion(opcion: str) -> bytes:
+    """WhatsApp identifica cada opción votada en una encuesta por el SHA-256 de su texto."""
+    return hashlib.sha256(opcion.encode("utf-8")).digest()
+
+
+@dataclass
+class Encuesta:
+    titulo: str
+    opciones: list[str]
+    atras: bool = False  # añade "0️⃣ Volver atrás" (en todas las listas menos la principal de servicios)
+
+    def como_texto(self) -> str:
+        """Menú escrito con números en emoji, para responder con el número."""
+        lineas = "\n".join(f"{numero_emoji(i + 1)}  {o}" for i, o in enumerate(self.opciones))
+        if self.atras:
+            lineas += f"\n0️⃣  {OPCION_ATRAS}"
+        return f"{self.titulo}\n\n{lineas}\n\n✍️ _Responda solo con el número de la opción._"
+
+
+OPCION_ATRAS = "Volver atrás ↩️"
+
+
+def es_volver(t: str) -> bool:
+    """'0', 'volver', 'atrás', 'regresar al menú', 'me equivoqué'... (texto ya normalizado)."""
+    t = t.replace("↩", "").replace("️", "").replace("0️⃣", "0").strip(" *.!¡,")
+    return t in ("0", "0⃣") or (len(t) <= 40 and bool(re.fullmatch(
+        r"(quiero |deseo |puedo )?(volver|regresar|devolver(me)?)( (atras|al menu|a la lista|al inicio|"
+        r"a la lista anterior|al paso anterior))?|atras|para atras|me equivoque.*|me confundi.*", t)))
+
+
+@dataclass
+class Imagen:
+    """Imagen que el menú envía al cliente, p. ej. el esquema de vacunación."""
+    ruta: str  # relativa a la carpeta del asistente o absoluta
+    pie: str = ""
+
+    @property
+    def archivo(self) -> Path:
+        ruta = Path(self.ruta)
+        return ruta if ruta.is_absolute() else CARPETA / ruta
+
+
+@dataclass
+class Resultado:
+    mensajes: list = field(default_factory=list)  # textos (str) e imágenes (Imagen) a enviar ya, en orden
+    encuesta: Encuesta | None = None  # se envía después de los textos
+    atender: bool = False  # True: el chat pasa a "Mensajes pendientes" para el personal
+    resumen: str = ""  # resumen de la solicitud recogida por el menú
+    urgente: bool = False
+    cerrar: bool = False  # True: el cliente dio por finalizada la conversación
+
+
+class Recepcion:
+    """Menú automático: saluda al primer mensaje del día, pregunta el servicio y recoge los datos."""
+
+    def __init__(self, menu: dict):
+        self.menu = menu
+        self.nombre_actual = ""
+        try:
+            self.estado: dict[str, dict] = json.loads(ESTADO_RECEPCION.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.estado = {}
+
+    def guardar(self):
+        ESTADO_RECEPCION.write_text(json.dumps(self.estado, ensure_ascii=False), encoding="utf-8")
+
+    def cerrar(self, clave: str):
+        """Olvida el paso del menú: el próximo mensaje de este cliente recibe de nuevo el saludo."""
+        if self.estado.pop(clave, None) is not None:
+            self.guardar()
+
+    def paso_hoy(self, clave: str) -> str | None:
+        e = self.estado.get(clave)
+        return e["paso"] if e and e["fecha"] == datetime.now().date().isoformat() else None
+
+    def pregunta_actual(self, clave: str) -> list[str]:
+        """Vuelve a formular lo que se le estaba preguntando al cliente (para retomar tras una interrupción)."""
+        e = self.estado[clave]
+        paso, datos = e["paso"], e["datos"]
+        if paso.startswith("nuevo_"):
+            return [self.texto(paso, mascota=datos.get("Mascota", "su mascota"))]
+        if paso == "historia":
+            return [Encuesta(self.texto("encuesta_historia"), OPCIONES_HISTORIA, atras=True).como_texto()]
+        if paso == "opcion" and (servicio := self.servicio_actual(e)):
+            return [Encuesta(self.pregunta_opciones(servicio), servicio.get("opciones", []), atras=True).como_texto()]
+        if paso == "adicional" and (servicio := self.servicio_actual(e)):
+            return [self.pregunta_extra(e, servicio)[0]]
+        if paso == "cedula" and (servicio := self.servicio_actual(e)) and (
+                servicio.get("solo_cedula") or datos.get("Tipo de cita") == OPCIONES_CONTROL[1]):
+            return [self.texto("pedir_cedula_revision")]
+        if paso == "control":
+            opcion = datos.get((self.servicio_actual(e) or {}).get("etiqueta_opciones") or "Opción", "")
+            return [Encuesta(self.texto("pregunta_control", opcion=opcion), OPCIONES_CONTROL, atras=True).como_texto()]
+        if paso.startswith("propia_") and (servicio := self.servicio_actual(e)):
+            preguntas = servicio.get("preguntas", [])
+            i = int(paso.split("_")[1])
+            return [preguntas[i]["pregunta"]] if i < len(preguntas) else []
+        textos = {"cedula": "pedir_cedula", "paciente": "pedir_paciente", "producto": "pregunta_producto"}
+        return [self.texto(textos[paso], servicio=datos.get("servicio", ""))] if paso in textos else []
+
+    def marcar_libre(self, clave: str):
+        """Cliente atendido fuera del menú: no se le muestra el menú hasta que salude o pida un servicio."""
+        hoy = datetime.now().date().isoformat()
+        e = self.estado.get(clave)
+        if not e or e["fecha"] != hoy:
+            e = self.estado[clave] = {"fecha": hoy, "datos": {}}
+        e["paso"], e["intentos"], e["opciones"] = "libre", 0, []
+        self.guardar()
+
+    def preguntar_cierre(self, clave: str, nombre: str) -> str:
+        """Texto que pregunta al cliente si da por finalizada la conversación; su respuesta se lee en procesar()."""
+        self.nombre_actual = primer_nombre(nombre)
+        e = self.estado.setdefault(clave, {"fecha": datetime.now().date().isoformat(), "datos": {}})
+        e["paso"], e["intentos"], e["opciones"] = "cierre", 0, []
+        self.guardar()
+        return self.texto("pregunta_cierre")
+
+    def en_menu_hoy(self) -> int:
+        hoy = datetime.now().date().isoformat()
+        return sum(1 for e in self.estado.values() if e["fecha"] == hoy and e["paso"] not in ("libre", "cierre"))
+
+    def texto(self, clave: str, **datos) -> str:
+        datos.setdefault("servicio", "")
+        datos.setdefault("nombre", self.nombre_actual)
+        datos.setdefault("mascota", "su mascota")
+        return self.menu[clave].format(saludo=saludo_del_momento(), negocio=NOMBRE_NEGOCIO, **datos)
+
+    def preguntar(self, e: dict, titulo: str, opciones: list[str], antes: list[str] | None = None) -> Resultado:
+        """Envía una pregunta con opciones: como encuesta para tocar, o como lista numerada."""
+        atras = e["paso"] != "servicio"
+        antes = antes or []
+        if self.menu.get("usar_encuestas", True) and 2 <= len(opciones) + atras <= MAX_OPCIONES_ENCUESTA:
+            e["opciones"] = opciones + [OPCION_ATRAS] * atras  # el voto "Volver atrás" se lee como es_volver()
+            self.guardar()
+            return Resultado(mensajes=antes, encuesta=Encuesta(titulo, e["opciones"]))
+        e["opciones"] = opciones
+        self.guardar()
+        return Resultado(mensajes=antes + [Encuesta(titulo, opciones, atras).como_texto()])
+
+    def preguntar_servicio(self, e: dict, antes: list[str] | None = None) -> Resultado:
+        nombres = [s["nombre"] for s in self.menu["servicios"]]
+        return self.preguntar(e, self.texto("encuesta_servicio"), nombres, antes)
+
+    def preguntar_historia(self, e: dict, antes: list[str] | None = None) -> Resultado:
+        return self.preguntar(e, self.texto("encuesta_historia"), OPCIONES_HISTORIA, antes)
+
+    def opcion_votada(self, clave: str, huellas: list[bytes]) -> str | None:
+        """Traduce un voto de encuesta al texto de la opción elegida."""
+        e = self.estado.get(clave)
+        if not e or not huellas:
+            return None
+        for opcion in e.get("opciones", []):
+            if huella_opcion(opcion) in huellas:
+                return opcion
+        return None
+
+    def procesar(self, clave: str, nombre: str, texto: str) -> Resultado:
+        """Avanza el menú con la respuesta del cliente; recuerda cada paso para poder "Volver atrás"."""
+        if not self.menu.get("activo"):
+            return Resultado(atender=True)
+        e = self.estado.get(clave)
+        if e and e["fecha"] == datetime.now().date().isoformat() and es_volver(normalizar(texto)):
+            self.nombre_actual = primer_nombre(nombre)
+            if e["paso"] == "libre":  # p. ej. eligió "Otra consulta" por error: se le muestra otra vez la lista
+                return self.volver_al_menu(e, "volver_atras")
+            if e.get("pila"):
+                e["paso"], e["datos"] = e["pila"].pop()
+                e["intentos"] = 0
+                return self.repreguntar(e, [self.texto("volver_atras")])
+            if e["paso"] not in ("servicio", "cierre"):  # sin pasos guardados (p. ej. de antes de actualizar)
+                return self.volver_al_menu(e, "volver_atras")
+        previo = (e["paso"], dict(e["datos"])) if e else None
+        resultado = self._procesar(clave, nombre, texto)
+        if previo and self.estado.get(clave) is e and e["paso"] != previo[0] and previo[0] not in ("libre", "cierre"):
+            if e["paso"] in ("libre", "cierre"):
+                e.pop("pila", None)  # el menú terminó
+            else:
+                e.setdefault("pila", []).append(previo)
+                self.guardar()
+            if previo[0] == "servicio" and e["paso"] not in ("opcion", "historia", "control") and resultado.mensajes:
+                # Pregunta escrita (sin lista): se recuerda cómo volver por si eligió mal el servicio.
+                resultado.mensajes.append(self.texto("pista_volver"))
+        return resultado
+
+    def repreguntar(self, e: dict, antes: list) -> Resultado:
+        """Vuelve a hacer la pregunta del paso actual (tras "Volver atrás")."""
+        paso = e["paso"]
+        if paso == "servicio":
+            return self.preguntar_servicio(e, antes)
+        if paso == "historia":
+            return self.preguntar_historia(e, antes)
+        if paso == "control":
+            return self.preguntar_control(e, antes)
+        if paso == "opcion" and (servicio := self.servicio_actual(e)):
+            return self.preguntar(e, self.pregunta_opciones(servicio), servicio["opciones"], antes)
+        e["opciones"] = []
+        self.guardar()
+        return Resultado(mensajes=antes + self.pregunta_actual(self._clave_de(e)))
+
+    def _clave_de(self, e: dict) -> str:
+        return next(c for c, v in self.estado.items() if v is e)
+
+    def _procesar(self, clave: str, nombre: str, texto: str) -> Resultado:
+        self.nombre_actual = primer_nombre(nombre)
+        hoy = datetime.now().date().isoformat()
+        t = normalizar(texto).strip()
+        e = self.estado.get(clave)
+        reiniciar = t.strip("*. ") in ("menu", "inicio")
+
+        if e is None or e["fecha"] != hoy or reiniciar:
+            if any(normalizar(p) in t for p in self.menu["palabras_urgencia"] if p.strip()):
+                # Ante una posible urgencia no se muestra el menú: pasa directo al personal.
+                self.estado[clave] = {"fecha": hoy, "paso": "libre", "datos": {}, "intentos": 0}
+                self.guardar()
+                return Resultado(atender=True, urgente=True, resumen="⚠️ Posible URGENCIA: atender de inmediato")
+            e = self.estado[clave] = {"fecha": hoy, "paso": "servicio", "datos": {}, "intentos": 0}
+            return self.preguntar_servicio(e, [self.texto("saludo")])
+
+        paso, datos = e["paso"], e["datos"]
+        corto = len(t) <= 40 and "?" not in t
+        if paso == "libre":
+            # Ya terminó el menú: si se despide se cierra; si saluda o pide un servicio, se le muestra la lista otra vez.
+            if corto and any(p in t for p in PALABRAS_DESPEDIDA):
+                return self.cerrar_conversacion(e)
+            if es_saludo(t) or any(p in t for p in PALABRAS_SOLICITUD):
+                return self.volver_al_menu(e, "nueva_solicitud")
+            return Resultado(atender=True)
+
+        if paso == "cierre":
+            if t.startswith("1") or (corto and (re.match(r"no\b", t) or any(
+                    p in t for p in ("gracias", "eso es todo", "es todo", "listo", "nada mas", "ninguna")))):
+                return self.cerrar_conversacion(e)
+            if t.startswith("2") or (corto and re.match(r"(si|otra)\b", t)):
+                return self.volver_al_menu(e, "continuar")
+            e["paso"] = "libre"
+            self.guardar()
+            return Resultado(atender=True)  # escribió otra cosa: es un mensaje normal para el personal
+
+        if paso == "servicio":
+            servicio = self.elegir_servicio(t, e.get("opciones"))
+            if servicio is None:
+                return self.no_entendido(e, lambda: self.preguntar_servicio(e, [self.menu["opcion_invalida"]]))
+            datos["servicio"] = servicio["nombre"]
+            e["intentos"] = 0
+            flujo = servicio.get("flujo", "cita")
+            if flujo == "producto":
+                return self.siguiente(e, "producto", "pregunta_producto")
+            if flujo == "humano":
+                e["paso"] = "libre"
+                self.guardar()
+                return Resultado(mensajes=[self.texto("otra_consulta", servicio=datos["servicio"])])
+            antes = [self.texto("intro_historia", servicio=datos["servicio"])]
+            if flujo == "datos":  # p. ej. resultados de exámenes: solo sus preguntas, sin historia clínica
+                if servicio.get("aviso", "").strip():
+                    antes.append(servicio["aviso"].strip())
+                return self.preguntar_propia(e, servicio, 0, antes)
+            if servicio.get("opciones"):  # p. ej. "Cita con especialista": primero se elige la especialidad
+                e["paso"] = "opcion"
+                return self.preguntar(e, self.pregunta_opciones(servicio), servicio["opciones"], antes)
+            pregunta = self.pregunta_extra(e, servicio)[0]
+            if pregunta:  # p. ej. Cirugías: "¿Qué tipo de cirugía?" y se espera la respuesta antes de seguir
+                e["paso"], e["opciones"] = "adicional", []
+                self.guardar()
+                return Resultado(mensajes=antes + [pregunta])
+            return self.continuar_cita(e, servicio, antes)
+
+        if paso.startswith("propia_"):
+            servicio = self.servicio_actual(e)
+            preguntas = (servicio or {}).get("preguntas", [])
+            i = int(paso.split("_")[1])
+            if i >= len(preguntas):  # se cambió el menú mientras el cliente respondía
+                return self.finalizar(e)
+            valor = None if "?" in texto else con_letras(texto, 1) or (texto.strip() if digitos(texto) else None)
+            if not valor:
+                return self.no_entendido(e, lambda: Resultado(mensajes=[
+                    f"Disculpe, no logré identificar su respuesta 🙏\n\n{preguntas[i]['pregunta']}"]))
+            datos[preguntas[i].get("etiqueta") or f"Dato {i + 1}"] = valor
+            return self.preguntar_propia(e, servicio, i + 1)
+
+        if paso == "control":
+            servicio = self.servicio_actual(e)
+            tipo = elegir_opcion(t, OPCIONES_CONTROL) or (
+                OPCIONES_CONTROL[1] if re.search(r"\b(control|revis|seguim)", t) else
+                OPCIONES_CONTROL[0] if re.search(r"\b(primera|nuev|consult)", t) else None)
+            if servicio is None:
+                return self.finalizar(e)
+            if tipo is None:
+                return self.no_entendido(e, lambda: self.preguntar_control(e, [self.menu["opcion_invalida"]]))
+            datos["Tipo de cita"] = tipo
+            e["intentos"] = 0
+            return self.continuar_cita(e, servicio, [f"Perfecto: *{tipo}* ✅"])
+
+        if paso == "opcion":
+            servicio = self.servicio_actual(e)
+            if servicio is None or not servicio.get("opciones"):  # se cambió el menú mientras el cliente respondía
+                return self.finalizar(e)
+            opcion = elegir_opcion(t, servicio["opciones"])
+            detalles = servicio.get("detalles", {})
+            # Opción abierta (p. ej. "Otro examen"): si el cliente escribe directamente lo que necesita, se toma como respuesta.
+            abierta = next((o for o in servicio["opciones"] if detalles.get(o, {}).get("pregunta", "").strip()), None)
+            if opcion is None and abierta and "?" not in texto and not digitos(texto) and con_letras(texto, 3):
+                datos[servicio.get("etiqueta_opciones") or "Opción"] = abierta
+                datos[self.pregunta_extra(e, servicio)[1]] = texto.strip()
+                e["intentos"] = 0
+                return self.continuar_cita(e, servicio, [f"Perfecto: *{texto.strip()}* ✅"])
+            if opcion is None:
+                return self.no_entendido(e, lambda: self.preguntar(
+                    e, self.pregunta_opciones(servicio), servicio["opciones"], [self.menu["opcion_invalida"]]))
+            datos[servicio.get("etiqueta_opciones") or "Opción"] = opcion
+            e["intentos"] = 0
+            antes: list = [f"Perfecto: *{opcion}* ✅"]
+            detalle = detalles.get(opcion, {})
+            if detalle.get("indicaciones", "").strip():  # p. ej. requisitos del certificado según el viaje
+                antes.append(detalle["indicaciones"].strip())
+            if detalle.get("imagen") and Imagen(detalle["imagen"]).archivo.exists():  # p. ej. esquema de vacunación
+                antes.append(Imagen(detalle["imagen"], detalle.get("pie", "")))
+            pregunta = self.pregunta_extra(e, servicio)[0]
+            if pregunta:  # p. ej. la fecha del viaje, o qué examen necesita
+                e["paso"] = "adicional"
+                self.guardar()
+                return Resultado(mensajes=antes + [pregunta])
+            return self.continuar_cita(e, servicio, antes)
+
+        if paso == "adicional":
+            servicio = self.servicio_actual(e)
+            if servicio is None:  # se cambió el menú mientras el cliente respondía
+                return self.finalizar(e)
+            pregunta, etiqueta = self.pregunta_extra(e, servicio)
+            valor = None if "?" in texto else con_letras(texto, 1) or (texto.strip() if digitos(texto) else None)
+            if not valor:
+                return self.no_entendido(e, lambda: Resultado(mensajes=[
+                    f"Disculpe, no logré identificar su respuesta 🙏\n\n{pregunta}"]))
+            datos[etiqueta] = valor
+            e["intentos"] = 0
+            return self.continuar_cita(e, servicio, ["¡Muchas gracias! Lo tenemos en cuenta ✅"])
+
+        if paso == "historia":
+            if t.startswith(("1", "si", "ya")):
+                datos["historia"] = "Paciente existente"
+                return self.siguiente(e, "cedula", "pedir_cedula")
+            if t.startswith(("2", "no", "nuev")):
+                datos["historia"] = "Paciente nuevo"
+                return self.preguntar_dato(e, 0, [self.texto("datos_nuevo")])
+            return self.no_entendido(e, lambda: self.preguntar_historia(e, [self.menu["opcion_invalida"]]))
+
+        if paso == "cedula":
+            numeros = re.sub(r"\D", "", texto)
+            if len(numeros) < 5:
+                return self.no_entendido(e, lambda: Resultado(mensajes=[self.menu["cedula_invalida"]]))
+            datos["cédula"] = numeros
+            return self.siguiente(e, "paciente", "pedir_paciente")
+
+        if paso.startswith("nuevo_"):
+            i = next((n for n, c in enumerate(CAMPOS_NUEVO) if c[0] == paso), None)
+            if i is None:  # paso de una versión anterior: se vuelve a empezar la recogida de datos
+                return self.preguntar_dato(e, 0)
+            _, etiqueta, validar, ayuda = CAMPOS_NUEVO[i]
+            valor = None if "?" in texto else validar(texto)  # una pregunta nunca es el dato que se pide
+            if not valor:
+                return self.no_entendido(e, lambda: Resultado(mensajes=[self.texto("dato_invalido", ayuda=ayuda)]))
+            datos[etiqueta] = valor
+            if i + 1 < len(CAMPOS_NUEVO):
+                return self.preguntar_dato(e, i + 1)
+            return self.finalizar(e)
+
+        if paso == "paciente":
+            datos["paciente"] = texto.strip()
+        elif paso == "producto":
+            datos["producto buscado"] = texto.strip()
+        return self.finalizar(e)
+
+    def elegir_servicio(self, t: str, mostrada: list[str] | None = None) -> dict | None:
+        """Servicio que eligió el cliente. Un número se lee según la lista que él vio (`mostrada`): si el menú
+        cambió de orden mientras tanto, "6" sigue siendo lo que decía su lista, no lo que dice la nueva."""
+        servicios = self.menu["servicios"]
+        numero = re.match(r"\s*(\d+)", t)
+        if numero:
+            i = int(numero.group(1))
+            if mostrada and 1 <= i <= len(mostrada):
+                elegido = next((s for s in servicios if s["nombre"] == mostrada[i - 1]), None)
+                if elegido:
+                    return elegido
+            return servicios[i - 1] if 1 <= i <= len(servicios) else None
+        coincidencias = [s for s in servicios if normalizar(s["nombre"]) in t or (len(t) >= 4 and t in normalizar(s["nombre"]))]
+        return coincidencias[0] if len(coincidencias) == 1 else None
+
+    def siguiente(self, e: dict, paso: str, mensaje: str) -> Resultado:
+        e["paso"], e["intentos"], e["opciones"] = paso, 0, []
+        self.guardar()
+        return Resultado(mensajes=[self.texto(mensaje, servicio=e["datos"].get("servicio", ""))])
+
+    def servicio_actual(self, e: dict) -> dict | None:
+        return next((s for s in self.menu["servicios"] if s["nombre"] == e["datos"].get("servicio")), None)
+
+    @staticmethod
+    def pregunta_opciones(servicio: dict) -> str:
+        return servicio.get("pregunta_opciones") or f"¿Qué opción de *{servicio['nombre']}* necesita?"
+
+    def pregunta_extra(self, e: dict, servicio: dict) -> tuple[str, str]:
+        """Pregunta que sigue a la opción elegida y nombre del dato: la propia de la opción o la del servicio."""
+        opcion = e["datos"].get(servicio.get("etiqueta_opciones") or "Opción")
+        detalle = servicio.get("detalles", {}).get(opcion, {}) if opcion else {}
+        if detalle.get("pregunta", "").strip():  # p. ej. "Otro examen": ¿cuál necesita?
+            return detalle["pregunta"].strip(), detalle.get("etiqueta") or "Dato adicional"
+        return servicio.get("pregunta_adicional", "").strip(), servicio.get("etiqueta_adicional") or "Dato adicional"
+
+    def preguntar_propia(self, e: dict, servicio: dict, i: int, antes: list | None = None) -> Resultado:
+        """Pregunta número i de un servicio con preguntas propias; al terminar, la solicitud pasa al personal."""
+        preguntas = servicio.get("preguntas", [])
+        if i >= len(preguntas):
+            return self.finalizar(e)
+        e["paso"], e["intentos"], e["opciones"] = f"propia_{i}", 0, []
+        self.guardar()
+        return Resultado(mensajes=(antes or []) + [preguntas[i]["pregunta"]])
+
+    def preguntar_control(self, e: dict, antes: list | None = None) -> Resultado:
+        e["paso"] = "control"
+        opcion = e["datos"].get((self.servicio_actual(e) or {}).get("etiqueta_opciones") or "Opción", "")
+        return self.preguntar(e, self.texto("pregunta_control", opcion=opcion or e["datos"].get("servicio", "")),
+                              OPCIONES_CONTROL, antes)
+
+    def continuar_cita(self, e: dict, servicio: dict, antes: list) -> Resultado:
+        """Envía el aviso del servicio (si tiene, p. ej. un abono) y pregunta si ya es paciente."""
+        if servicio.get("preguntar_control") and "Tipo de cita" not in e["datos"]:
+            return self.preguntar_control(e, antes)  # p. ej. especialista: ¿primera vez o revisión de control?
+        if servicio.get("aviso", "").strip():
+            antes.append(servicio["aviso"].strip())
+            e["datos"]["⚠️ aviso enviado al cliente"] = servicio["aviso"].strip().splitlines()[0]
+        if servicio.get("solo_cedula") or e["datos"].get("Tipo de cita") == OPCIONES_CONTROL[1]:
+            # p. ej. revisión: ya es paciente, basta la cédula y el nombre de la mascota
+            e["datos"]["historia"] = "Paciente existente"
+            e["paso"], e["intentos"], e["opciones"] = "cedula", 0, []
+            self.guardar()
+            return Resultado(mensajes=antes + [self.texto("pedir_cedula_revision")])
+        e["paso"] = "historia"
+        return self.preguntar_historia(e, antes)
+
+    def cerrar_conversacion(self, e: dict) -> Resultado:
+        e["paso"] = "libre"
+        self.guardar()
+        return Resultado(mensajes=[self.texto("despedida")], cerrar=True)
+
+    def volver_al_menu(self, e: dict, mensaje: str) -> Resultado:
+        """Nueva solicitud en la misma conversación: se muestra otra vez la lista de servicios."""
+        e["paso"], e["datos"], e["intentos"] = "servicio", {}, 0
+        e.pop("pila", None)
+        return self.preguntar_servicio(e, [self.texto(mensaje)])
+
+    def preguntar_dato(self, e: dict, i: int, antes: list[str] | None = None) -> Resultado:
+        """Pregunta el dato obligatorio número i de un paciente nuevo (salta los que ya dio, p. ej. la especie en Vacunas)."""
+        while i < len(CAMPOS_NUEVO) and CAMPOS_NUEVO[i][1] in e["datos"]:
+            i += 1
+        if i == len(CAMPOS_NUEVO):
+            return self.finalizar(e)
+        clave = CAMPOS_NUEVO[i][0]
+        e["paso"], e["intentos"], e["opciones"] = clave, 0, []
+        self.guardar()
+        pregunta = self.texto(clave, mascota=e["datos"].get("Mascota", "su mascota"))
+        return Resultado(mensajes=(antes or []) + [pregunta])
+
+    def no_entendido(self, e: dict, repetir) -> Resultado:
+        e["intentos"] += 1
+        if e["intentos"] >= 3:
+            # Tras tres respuestas no válidas, mejor que lo atienda una persona.
+            e["paso"] = "libre"
+            self.guardar()
+            return Resultado(atender=True, resumen=self.resumir(e["datos"], "El cliente no pudo usar el menú"))
+        self.guardar()
+        return repetir()
+
+    def finalizar(self, e: dict) -> Resultado:
+        e["paso"], e["opciones"] = "libre", []
+        self.guardar()
+        return Resultado(
+            mensajes=[self.texto("final", servicio=e["datos"].get("servicio", ""))],
+            atender=True, resumen=self.resumir(e["datos"]),
+        )
+
+    @staticmethod
+    def resumir(datos: dict, titulo: str = "Solicitud recibida por el menú") -> str:
+        lineas = [f"📋 {titulo}"] + [f"{k.capitalize()}: {v}" for k, v in datos.items()]
+        return "\n".join(lineas)
+
+
+# ---------------------------------------------------------------- Gemini
+
+class Redactor:
+    def __init__(self, api_key: str, modelo: str):
+        self.cliente = genai.Client(api_key=api_key)
+        self.modelo = modelo
+
+    def elegir_modelo(self) -> str:
+        """Comprueba la clave y usa el modelo configurado, o el primer modelo 'flash' disponible."""
+        disponibles = [
+            m.name.removeprefix("models/")
+            for m in self.cliente.models.list()
+            if "generateContent" in (m.supported_actions or [])
+        ]
+        if self.modelo not in disponibles:
+            flash = [m for m in disponibles if "flash" in m and "lite" not in m and "preview" not in m]
+            if flash:
+                self.modelo = flash[0]
+        return self.modelo
+
+    def redactar(self, historial: list[tuple[str, str]], notas: str, referencia: str = "") -> str:
+        contenidos = []
+        for rol, texto in historial:
+            if rol == "sistema":
+                texto = f"[Información interna para el personal, no es del cliente: {texto}]"
+            contenidos.append(types.Content(role="model" if rol == "negocio" else "user", parts=[types.Part(text=texto)]))
+        if notas:
+            contenidos.append(types.Content(
+                role="user",
+                parts=[types.Part(text=f"[Nota interna del personal, no es del cliente: {notas}]")],
+            ))
+        respuesta = self.cliente.models.generate_content(
+            model=self.modelo,
+            contents=contenidos,
+            config=types.GenerateContentConfig(system_instruction=instrucciones() + momento_actual() + referencia),
+        )
+        texto = (respuesta.text or "").strip()
+        if not texto:
+            raise RuntimeError("Gemini no devolvió ninguna respuesta. Pulsa \"Regenerar\".")
+        return texto
+
+
+def momento_actual() -> str:
+    """La IA no sabe qué hora es: se le indica para que salude bien y sepa si es fin de semana."""
+    ahora = datetime.now()
+    dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+    return (f"\n\nAhora es {dias[ahora.weekday()]} {ahora:%d/%m/%Y}, {ahora:%H:%M}. Si saludas, usa exactamente "
+            f"\"{saludo_del_momento()}\" (nunca otro saludo de otra hora del día).")
+
+
+def explicar_error(e: Exception) -> str:
+    if isinstance(e, errors.APIError):
+        if e.code == 429:
+            return "Se alcanzó el límite gratuito de Gemini. Espera un minuto (o hasta mañana si es el límite diario)."
+        if e.code in (400, 401, 403):
+            return "La clave de Gemini no es válida. Revisa GEMINI_API_KEY en el archivo .env."
+        if e.code == 404:
+            return f"El modelo {GEMINI_MODEL} no existe. Cambia GEMINI_MODEL en el archivo .env."
+        return f"Error de Gemini ({e.code}). Inténtalo de nuevo."
+    return str(e) or e.__class__.__name__
+
+
+# ---------------------------------------------------------------- WhatsApp
+
+def texto_del_mensaje(msg) -> str:
+    m = msg.Message
+    if m.conversation:
+        return m.conversation
+    if m.extendedTextMessage.text:
+        return m.extendedTextMessage.text
+    for tipo, nombre in (("imageMessage", "una imagen"), ("videoMessage", "un vídeo"), ("documentMessage", "un documento")):
+        if m.HasField(tipo):
+            pie = getattr(m, tipo).caption
+            return f"[El cliente envió {nombre}]" + (f" {pie}" if pie else "")
+    if m.HasField("audioMessage"):
+        return "[El cliente envió una nota de voz]"
+    if m.HasField("stickerMessage"):
+        return "[El cliente envió un sticker]"
+    if m.HasField("locationMessage"):
+        return "[El cliente envió una ubicación]"
+    return ""
+
+
+@dataclass
+class Mensaje:
+    rol: str  # "cliente", "negocio" o "sistema" (resumen interno, no se envía)
+    texto: str
+    hora: str
+    auto: bool = False  # enviado automáticamente por el menú de bienvenida
+    telefono: bool = False  # escrito por el personal desde el teléfono o WhatsApp Business, no desde el asistente
+    imagen: str = ""  # ruta de la imagen enviada (p. ej. el esquema de vacunación), si el mensaje es una imagen
+
+
+@dataclass
+class Chat:
+    jid: object  # JID de neonize, necesario para responder
+    nombre: str
+    historial: list[Mensaje] = field(default_factory=list)
+    borrador: str = ""
+    origen: str = ""  # tema de la respuesta guardada usada, o "" si la redactó la IA
+    redactando: bool = False
+    urgente: bool = False
+    pendiente: bool = False  # True: espera una respuesta del personal
+    fecha: str = ""  # día de la conversación; al empezar un día nuevo se cierra sola
+    respondido_en: float = 0.0  # hora (time.time) de la última respuesta del personal; 0 = el cliente escribió después
+    cierre_preguntado: bool = False  # ya se le preguntó si da por finalizada la conversación
+    manual: bool = False  # True: el asistente no envía nada automático a este cliente, todo lo responde el personal
+
+    @property
+    def numero(self) -> str:
+        return f"+{self.jid.User}" if self.jid.Server == "s.whatsapp.net" else ""
+
+    def a_dict(self) -> dict:
+        return {"user": self.jid.User, "server": self.jid.Server, "nombre": self.nombre,
+                "historial": [asdict(m) for m in self.historial], "borrador": self.borrador, "origen": self.origen,
+                "urgente": self.urgente, "pendiente": self.pendiente, "fecha": self.fecha,
+                "respondido_en": self.respondido_en, "cierre_preguntado": self.cierre_preguntado, "manual": self.manual}
+
+    @classmethod
+    def de_dict(cls, d: dict) -> "Chat":
+        return cls(jid=build_jid(d["user"], d["server"]), nombre=d["nombre"],
+                   historial=[Mensaje(**m) for m in d["historial"]], borrador=d["borrador"], origen=d["origen"],
+                   urgente=d["urgente"], pendiente=d["pendiente"], fecha=d["fecha"],
+                   respondido_en=d.get("respondido_en", 0.0), cierre_preguntado=d.get("cierre_preguntado", False),
+                   manual=d.get("manual", False))
+
+
+def cargar_conversaciones() -> dict[str, Chat]:
+    """Chats abiertos guardados, en orden (el más reciente primero)."""
+    try:
+        chats = [Chat.de_dict(d) for d in json.loads(CONVERSACIONES.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {f"{c.jid.User}@{c.jid.Server}": c for c in chats}
+
+
+def guardar_conversaciones(chats: list[Chat]) -> None:
+    CONVERSACIONES.write_text(json.dumps([c.a_dict() for c in chats], ensure_ascii=False), encoding="utf-8")
+
+
+def limpiar_sesion(forzar: bool = False):
+    """Borra los restos de una vinculación cerrada (contactos, LID, claves) para que el próximo QR funcione.
+
+    Sin `forzar` solo actúa si ya no hay dispositivo vinculado, así nunca se pierde una sesión válida.
+    """
+    if not SESION.exists():
+        return
+    try:
+        with sqlite3.connect(SESION, timeout=10) as bd:
+            tablas = [t for (t,) in bd.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'whatsmeow_%'")]
+            if "whatsmeow_device" not in tablas:
+                return
+            if not forzar and bd.execute("SELECT COUNT(*) FROM whatsmeow_device").fetchone()[0]:
+                return
+            for tabla in tablas:
+                if tabla != "whatsmeow_version":
+                    bd.execute(f'DELETE FROM "{tabla}"')
+        logging.getLogger(__name__).info("Sesión de WhatsApp limpiada para vincular de nuevo")
+    except sqlite3.Error as e:
+        logging.getLogger(__name__).warning("No se pudo limpiar la sesión: %s", e)
+
+
+class Puente:
+    """Conecta con WhatsApp en un hilo aparte y pasa los eventos a la interfaz mediante una cola."""
+
+    generacion = 0  # cada conexión nueva usa un identificador distinto en neonize
+
+    def __init__(self, eventos: queue.Queue):
+        self.activo = True  # al detenerlo, sus eventos tardíos ya no llegan a la interfaz
+        self.ids_enviados: set[str] = set()  # mensajes enviados por el asistente, para no confundirlos con los del personal
+        Puente.generacion += 1
+        self.cliente = NewClient(str(SESION), uuid=f"{SESION}#{Puente.generacion}")
+
+        cola = eventos
+
+        class _Cola:
+            def put(_s, evento):
+                if self.activo:
+                    cola.put(evento)
+
+        self.eventos = eventos = _Cola()
+
+        def _qr(_c, datos: bytes):
+            logging.getLogger(__name__).info("Nuevo código QR para vincular")
+            eventos.put(("qr", datos.decode()))
+
+        self.cliente.event.qr(_qr)
+
+        @self.cliente.event(PairStatusEv)
+        def _vinculado(_c, ev):
+            if ev.Error:  # el teléfono escaneó el QR pero WhatsApp rechazó la vinculación
+                logging.getLogger(__name__).error("Vinculación fallida: %s", ev.Error)
+                eventos.put(("error_vinculacion", ev.Error))
+                return
+            logging.getLogger(__name__).info("Vinculado con %s", ev.ID.User)
+            eventos.put(("vinculado", None))
+
+        @self.cliente.event(ConnectedEv)
+        def _conectado(_c, _ev):
+            eventos.put(("conectado", None))
+
+        @self.cliente.event(DisconnectedEv)
+        def _desconectado(_c, _ev):
+            eventos.put(("desconectado", None))
+
+        @self.cliente.event(LoggedOutEv)
+        def _cerrada(_c, _ev):
+            eventos.put(("sesion_cerrada", False))
+
+        @self.cliente.event(MessageEv)
+        def _mensaje(_c, msg: MessageEv):
+            origen = msg.Info.MessageSource
+            # Solo chats individuales: se ignoran grupos, estados y canales.
+            if origen.IsGroup or origen.Chat.Server not in ("s.whatsapp.net", "lid"):
+                return
+            if origen.IsFromMe:
+                self.mensaje_propio(msg)
+                return
+            if msg.Message.HasField("pollUpdateMessage"):  # el cliente tocó una opción de una encuesta
+                nombre = msg.Info.Pushname or f"+{origen.Chat.User}"
+                try:
+                    voto = self.cliente.decrypt_poll_vote(msg)
+                    eventos.put(("voto", (origen.Chat, nombre, list(voto.selectedOptions))))
+                except Exception as e:  # noqa: BLE001 - se registra y se pide la respuesta por escrito
+                    logging.getLogger(__name__).warning("No se pudo leer el voto de la encuesta: %s", e)
+                    eventos.put(("voto", (origen.Chat, nombre, None)))
+                return
+            texto = texto_del_mensaje(msg)
+            if texto:
+                nombre = msg.Info.Pushname or f"+{origen.Chat.User}"
+                alterno = origen.SenderAlt if origen.SenderAlt.User else None  # el mismo cliente con número o LID
+                eventos.put(("mensaje", (origen.Chat, nombre, texto, alterno)))
+
+    def mensaje_propio(self, msg):
+        """Mensaje escrito por el personal desde el teléfono o WhatsApp Business (no por el asistente)."""
+        if msg.Info.ID in self.ids_enviados:
+            return
+        texto = texto_del_mensaje(msg).replace("El cliente envió", "Enviaste")
+        if not texto:
+            return  # reacciones, mensajes borrados, etc.
+        origen = msg.Info.MessageSource
+        # El mismo contacto puede aparecer con su número (s.whatsapp.net) o con su LID: se envían ambos.
+        candidatos = [origen.Chat] + ([origen.RecipientAlt] if origen.RecipientAlt.User else [])
+        if not any(j.Server == "lid" for j in candidatos):
+            try:
+                lid = self.cliente.get_lid_from_pn(origen.Chat)
+                if lid.User:
+                    candidatos.append(lid)
+            except Exception:  # noqa: BLE001 - sin LID se usa el número
+                pass
+        self.eventos.put(("propio", (candidatos, texto)))
+
+    def iniciar(self):
+        def correr():
+            try:
+                self.cliente.connect()
+            except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                self.eventos.put(("error_conexion", str(e)))
+
+        threading.Thread(target=correr, daemon=True).start()
+
+    def enviar(self, jid, texto: str):
+        self.ids_enviados.add(self.cliente.send_message(jid, texto).ID)
+
+    def escribiendo(self, jid, activo: bool = True):
+        """Muestra (o quita) el aviso "escribiendo..." en el chat del cliente."""
+        estado = ChatPresence.CHAT_PRESENCE_COMPOSING if activo else ChatPresence.CHAT_PRESENCE_PAUSED
+        self.cliente.send_chat_presence(jid, estado, ChatPresenceMedia.CHAT_PRESENCE_MEDIA_TEXT)
+
+    def enviar_imagen(self, jid, ruta: str, pie: str = ""):
+        self.ids_enviados.add(self.cliente.send_image(jid, ruta, caption=pie or None).ID)
+
+    def enviar_encuesta(self, jid, encuesta: "Encuesta"):
+        mensaje = self.cliente.build_poll_vote_creation(encuesta.titulo, encuesta.opciones, VoteType.SINGLE)
+        self.ids_enviados.add(self.cliente.send_message(jid, mensaje).ID)
+
+    def desvincular(self):
+        self.cliente.logout()
+
+    def detener(self):
+        """Corta la conexión de este cliente para reemplazarlo por uno nuevo (o al cerrar el asistente)."""
+        self.activo = False
+        try:
+            self.cliente.stop()
+        except Exception:  # noqa: BLE001 - puede estar ya detenido
+            pass
+
+
+# ---------------------------------------------------------------- Interfaz
+
+# Fondos de ventana (DWMWA_SYSTEMBACKDROP_TYPE de Windows 11). Las zonas en negro puro de la interfaz los dejan ver.
+#   Translúcido: interfaz oscura y nítida con algo de transparencia; se lee bien sobre fondos claros y oscuros.
+#   Acrílico: deja ver difuminado lo que hay detrás; sobre fondos blancos se aclara y pierde contraste.
+#   Mica: toma los colores del fondo de pantalla, difuminados y oscurecidos.
+FONDOS_VENTANA = {"Translúcido": 1, "Acrílico": 3, "Mica": 2, "Sólido": 1}
+
+
+def aplicar_fondo_ventana(ventana, modo: str, transparencia: int = 0) -> None:
+    """Aplica el fondo de la ventana; `transparencia` (0-40 %) solo se usa en el modo Translúcido."""
+    opacidad = 1 - min(max(transparencia, 0), 40) / 100 if modo == "Translúcido" else 1.0
+    ventana.attributes("-alpha", opacidad)  # el acrílico y la Mica no funcionan con la ventana semitransparente
+    if pywinstyles is None:
+        return
+    try:
+        from ctypes import c_int
+        from pywinstyles.py_win_style import ChangeDWMAttrib, ExtendFrameIntoClientArea, detect
+        ventana.update_idletasks()
+        hwnd = detect(ventana)
+        ChangeDWMAttrib(hwnd, 20, c_int(1))  # barra de título y fondo en modo oscuro
+        ExtendFrameIntoClientArea(hwnd)
+        ChangeDWMAttrib(hwnd, 38, c_int(FONDOS_VENTANA.get(modo, 1)))
+    except Exception as e:  # noqa: BLE001 - es solo estética
+        logging.getLogger(__name__).warning("No se pudo aplicar el fondo de ventana %s: %s", modo, e)
+
+
+def fuente(tam: int = 13, peso: str = "normal") -> ctk.CTkFont:
+    return ctk.CTkFont(family="Segoe UI", size=tam, weight=peso)
+
+
+def color_avatar(nombre: str) -> str:
+    return AVATARES[sum(map(ord, nombre)) % len(AVATARES)]
+
+
+def iniciales(nombre: str) -> str:
+    partes = [p for p in nombre.replace("+", "").split() if p]
+    if not partes:
+        return "?"
+    return (partes[0][0] + (partes[1][0] if len(partes) > 1 else "")).upper()
+
+
+def avatar(padre, nombre: str, fondo: str, tam: int = 42) -> tk.Canvas:
+    """Círculo de color con las iniciales del contacto."""
+    lienzo = tk.Canvas(padre, width=tam, height=tam, bg=fondo, highlightthickness=0, cursor="hand2")
+    lienzo.create_oval(1, 1, tam - 1, tam - 1, fill=color_avatar(nombre), outline="")
+    lienzo.create_text(tam / 2, tam / 2, text=iniciales(nombre), fill="white", font=("Segoe UI", tam // 4 + 2, "bold"))
+    return lienzo
+
+
+class App:
+    def __init__(self, raiz: ctk.CTk):
+        self.raiz = raiz
+        self.eventos: queue.Queue = queue.Queue()
+        self.chats: dict[str, Chat] = cargar_conversaciones()
+        self.orden: list[str] = list(self.chats)  # claves de los chats abiertos, el más reciente primero
+        try:
+            self.manuales: set[str] = set(json.loads(CONTACTOS_MANUALES.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            self.manuales = set()
+        self.actual: str | None = None
+        # Redibujos y guardados pendientes: se juntan para que la ventana no se trabe con muchos mensajes seguidos.
+        self._guardado_pendiente = self._lista_pendiente = self._chat_pendiente = False
+        self._dibujado: tuple = (None, 0, 0)  # (chat que se ve, su id, cuántos mensajes tiene dibujados)
+        self._borrador_mostrado: tuple | None = None
+        self._tarjetas: dict[str, dict] = {}  # tarjetas de la lista de chats, por clave
+        self._lista_vacia: ctk.CTkLabel | None = None
+        self._ver_todo = 0  # id del chat en el que se pidió ver también los mensajes anteriores
+        self.ventana_qr: ctk.CTkToplevel | None = None
+        self.redactor = Redactor(GEMINI_API_KEY, GEMINI_MODEL)
+        self.respuestas = cargar_respuestas()
+        self.editor: EditorRespuestas | None = None
+        self.recepcion = Recepcion(cargar_menu())
+        self.editor_menu: EditorMenu | None = None
+        self.envios: queue.Queue = queue.Queue()  # mensajes automáticos del menú, se envían en orden
+
+        raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
+        raiz.geometry("1240x780")
+        raiz.minsize(1000, 600)
+        raiz.configure(fg_color=LATERAL)
+        raiz.grid_columnconfigure(1, weight=1)
+        raiz.grid_rowconfigure(0, weight=1)
+
+        self._crear_lateral()
+        self._crear_conversacion()
+        self.cambiar_fondo_ventana(self.fondo_ventana.get())
+        for clave in [c for c in self.recepcion.estado if c not in self.chats]:
+            self.recepcion.cerrar(clave)
+        self.revisar_conversaciones()
+        self.actual = next((c for c in self.orden if self.chats[c].pendiente), self.orden[0] if self.orden else None)
+        self.refrescar_lista()
+        self.mostrar_chat()
+
+        threading.Thread(target=self._comprobar_gemini, daemon=True).start()
+        self.reiniciando = False
+        limpiar_sesion()  # restos de una sesión cerrada mientras el asistente estaba apagado
+        self.puente = Puente(self.eventos)
+        self.puente.iniciar()
+        threading.Thread(target=self._enviador, daemon=True).start()
+        self.actualizar_info_menu()
+        self.raiz.after(150, self.procesar_eventos)
+
+    # ---- construcción de la ventana
+
+    def _crear_lateral(self):
+        lateral = ctk.CTkFrame(self.raiz, width=330, corner_radius=0, fg_color=LATERAL)
+        lateral.grid(row=0, column=0, sticky="nsw")
+        lateral.grid_propagate(False)
+        lateral.grid_rowconfigure(3, weight=1)
+        lateral.grid_columnconfigure(0, weight=1)
+
+        # Marca: logo, nombre de la clínica (editable) y estado de la conexión
+        marca = ctk.CTkFrame(lateral, fg_color="transparent")
+        marca.grid(row=0, column=0, sticky="ew", padx=18, pady=(20, 14))
+        marca.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(marca, text="🐾", width=44, height=44, corner_radius=12, fg_color=RELLENO, text_color="white",
+                     font=fuente(20)).grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        self.titulo_negocio = ctk.CTkLabel(marca, text=NOMBRE_NEGOCIO, font=fuente(16, "bold"),
+                                           text_color=LATERAL_TEXTO, anchor="w")
+        self.titulo_negocio.grid(row=0, column=1, sticky="ew")
+        ctk.CTkButton(marca, text="✏️", width=30, height=28, corner_radius=8, font=fuente(12), fg_color="transparent",
+                      hover_color=LATERAL_TARJETA, command=self.cambiar_nombre_negocio).grid(row=0, column=2, sticky="e")
+        self.estado = ctk.CTkLabel(marca, text="●  Conectando con WhatsApp...", font=fuente(12), text_color="#FDE68A",
+                                   anchor="w")
+        self.estado.grid(row=1, column=1, columnspan=2, sticky="ew")
+
+        self.buscar = ctk.CTkEntry(lateral, height=38, corner_radius=10, border_width=0, fg_color=LATERAL_TARJETA,
+                                   text_color=LATERAL_TEXTO, placeholder_text="🔍  Buscar por nombre o número",
+                                   placeholder_text_color=LATERAL_SUAVE, font=fuente(13))
+        self.buscar.grid(row=1, column=0, sticky="ew", padx=16)
+        self.buscar.bind("<KeyRelease>", lambda _e: self.refrescar_lista())
+
+        seccion = ctk.CTkFrame(lateral, fg_color="transparent")
+        seccion.grid(row=2, column=0, sticky="ew", padx=20, pady=(16, 6))
+        ctk.CTkLabel(seccion, text="CONVERSACIONES", font=fuente(11, "bold"), text_color=LATERAL_SUAVE).pack(side="left")
+        self.contador = ctk.CTkLabel(seccion, text="0", width=26, height=20, corner_radius=10, fg_color=LATERAL_TARJETA,
+                                     text_color=LATERAL_TEXTO, font=fuente(11, "bold"))
+        self.contador.pack(side="left", padx=8)
+
+        self.lista = ctk.CTkScrollableFrame(lateral, fg_color=LATERAL, corner_radius=0, scrollbar_button_color=LATERAL_TARJETA,
+                                            scrollbar_button_hover_color=LATERAL_ELEGIDO)
+        self.lista.grid(row=3, column=0, sticky="nsew", padx=8)
+        self.lista.grid_columnconfigure(0, weight=1)
+
+        pie = ctk.CTkFrame(lateral, fg_color="transparent")
+        pie.grid(row=4, column=0, sticky="ew", padx=16, pady=(10, 16))
+        ctk.CTkFrame(pie, fg_color=LATERAL_TARJETA, height=1).pack(fill="x", pady=(0, 12))
+        self.auto_general = ctk.CTkSwitch(pie, text="Respuestas automáticas", command=self.cambiar_automatico_general,
+                                          font=fuente(13, "bold"), progress_color=ACENTO, text_color=LATERAL_TEXTO,
+                                          fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
+        self.auto_general.pack(fill="x", pady=(0, 10))
+        estilo_nav = dict(height=38, corner_radius=10, font=fuente(13), fg_color=LATERAL_TARJETA,
+                          hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w")
+        ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav).pack(fill="x", pady=(0, 6))
+        ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav).pack(fill="x", pady=(0, 10))
+        self.info_menu = ctk.CTkLabel(pie, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
+        self.info_menu.pack(fill="x")
+        self.info_gemini = ctk.CTkLabel(pie, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
+        self.info_gemini.pack(fill="x")
+        fila_fondo = ctk.CTkFrame(pie, fg_color="transparent")
+        fila_fondo.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(fila_fondo, text="Fondo", font=fuente(11), text_color=LATERAL_SUAVE).pack(side="left", padx=(0, 8))
+        modo = os.environ.get("FONDO_VENTANA", "Translúcido")
+        self.fondo_ventana = ctk.CTkSegmentedButton(
+            fila_fondo, values=list(FONDOS_VENTANA), command=self.cambiar_fondo_ventana, height=26, font=fuente(11),
+            fg_color=LATERAL_TARJETA, selected_color=RELLENO, selected_hover_color=RELLENO_HOVER,
+            unselected_color=LATERAL_TARJETA, unselected_hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO)
+        self.fondo_ventana.pack(side="left", fill="x", expand=True)
+        self.fondo_ventana.set(modo if modo in FONDOS_VENTANA else "Translúcido")
+        self.fila_transparencia = ctk.CTkFrame(pie, fg_color="transparent")
+        ctk.CTkLabel(self.fila_transparencia, text="Transparencia", font=fuente(11), text_color=LATERAL_SUAVE).pack(
+            side="left", padx=(0, 8))
+        self.valor_transparencia = ctk.CTkLabel(self.fila_transparencia, text="", width=34, font=fuente(11, "bold"),
+                                                text_color=LATERAL_TEXTO)
+        self.valor_transparencia.pack(side="right")
+        self.transparencia = ctk.CTkSlider(self.fila_transparencia, from_=0, to=40, number_of_steps=40, height=16,
+                                           button_color=ACENTO, button_hover_color=TEXTO, progress_color=RELLENO,
+                                           fg_color=LATERAL_TARJETA, command=self.cambiar_transparencia)
+        self.transparencia.pack(side="left", fill="x", expand=True)
+        try:
+            self.transparencia.set(int(os.environ.get("TRANSPARENCIA", "12")))
+        except ValueError:
+            self.transparencia.set(12)
+        self.valor_transparencia.configure(text=f"{int(self.transparencia.get())} %")
+        self.fila_fondo = fila_fondo
+        ctk.CTkButton(pie, text="Desvincular WhatsApp", command=self.desvincular, height=26, font=fuente(11),
+                      fg_color="transparent", hover_color="#3A2222", text_color="#FDA29B", anchor="w").pack(fill="x", pady=(6, 0))
+
+    def _crear_conversacion(self):
+        # El chat es una tarjeta redondeada que flota sobre el fondo de vidrio de la ventana.
+        zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL)
+        zona.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=12)
+        zona.grid_rowconfigure(2, weight=1)
+        zona.grid_columnconfigure(0, weight=1)
+
+        self.cabecera_chat = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=14, height=70, border_width=1,
+                                          border_color=BORDE)
+        self.cabecera_chat.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 4))
+        self.cabecera_chat.grid_propagate(False)
+        self.cabecera_chat.grid_columnconfigure(1, weight=1)
+        self.cabecera_chat.grid_rowconfigure(0, weight=1)
+
+        self.burbujas = ctk.CTkScrollableFrame(zona, fg_color=FONDO_CHAT, corner_radius=0, scrollbar_button_color="#2A3A44",
+                                               scrollbar_button_hover_color="#3A4A54")
+        self.burbujas.grid(row=2, column=0, sticky="nsew")
+        self.burbujas.grid_columnconfigure(0, weight=1)
+
+        # Tarjeta de la respuesta sugerida
+        self.tarjeta = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, border_width=1, border_color=BORDE)
+        self.tarjeta.grid(row=3, column=0, sticky="ew", padx=20, pady=(8, 18))
+        self.tarjeta.grid_columnconfigure(0, weight=1)
+
+        fila = ctk.CTkFrame(self.tarjeta, fg_color="transparent")
+        fila.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
+        self.titulo_borrador = ctk.CTkLabel(fila, text="✨  Respuesta con IA", font=fuente(12, "bold"), text_color=ACENTO,
+                                            fg_color=SELECCION, corner_radius=8, height=26)
+        self.titulo_borrador.pack(side="left")
+        self.btn_descartar = ctk.CTkButton(fila, text="Descartar", width=80, height=26, corner_radius=8, font=fuente(12),
+                                           fg_color="transparent", hover_color=FONDO, text_color=TEXTO_SUAVE,
+                                           command=self.descartar)
+        self.btn_descartar.pack(side="right")
+        self.aviso = ctk.CTkLabel(fila, text="", font=fuente(12), text_color=TEXTO_SUAVE)
+        self.aviso.pack(side="left", padx=12)
+
+        self.borrador = ctk.CTkTextbox(
+            self.tarjeta, height=96, corner_radius=12, border_width=1, border_color=BORDE, fg_color=FONDO,
+            text_color=TEXTO, font=fuente(14), wrap="word",
+        )
+        self.borrador.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
+
+        controles = ctk.CTkFrame(self.tarjeta, fg_color="transparent")
+        controles.grid(row=2, column=0, sticky="ew", padx=16, pady=(8, 14))
+        controles.grid_columnconfigure(0, weight=1)
+        self.notas = ctk.CTkEntry(
+            controles, height=38, corner_radius=10, border_width=1, border_color=BORDE, fg_color=PANEL,
+            font=fuente(13), placeholder_text="✨ Indicación para la IA (opcional)",
+        )
+        self.notas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.notas.bind("<Return>", lambda _e: self.regenerar())
+
+        estilo_secundario = dict(height=38, corner_radius=10, font=fuente(13), fg_color=PANEL,
+                                 hover_color=FONDO, text_color=TEXTO, border_width=1, border_color=BORDE)
+        self.btn_imagen = ctk.CTkButton(controles, text="📎 Imagen", width=96, command=self.enviar_imagen_manual,
+                                        **estilo_secundario)
+        self.btn_imagen.grid(row=0, column=1, padx=3)
+        self.btn_guardadas = ctk.CTkButton(controles, text="📌 Guardadas ▾", width=124, command=self.menu_guardadas, **estilo_secundario)
+        self.btn_guardadas.grid(row=0, column=2, padx=3)
+        self.btn_regenerar = ctk.CTkButton(controles, text="✨ Con IA", width=92, command=self.regenerar, **estilo_secundario)
+        self.btn_regenerar.grid(row=0, column=3, padx=3)
+        self.btn_enviar = ctk.CTkButton(
+            controles, text="Enviar  ➤", width=112, height=38, corner_radius=10, font=fuente(13, "bold"),
+            fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=1, border_color=ACENTO, command=self.enviar,
+        )
+        self.btn_enviar.grid(row=0, column=5, padx=(6, 0))
+
+    # ---- eventos desde los hilos de WhatsApp y Gemini
+
+    def procesar_eventos(self):
+        try:
+            while True:
+                tipo, datos = self.eventos.get_nowait()
+                getattr(self, f"_ev_{tipo}")(datos)
+        except queue.Empty:
+            pass
+        self.raiz.after(150, self.procesar_eventos)
+
+    def poner_estado(self, texto: str, color: str = LATERAL_ACENTO):
+        self.estado.configure(text=f"●  {texto}", text_color=color)
+
+    def _ev_qr(self, datos: str):
+        self.reiniciando = False
+        self.poner_estado("Escanea el código QR", "#FFE08A")
+        self.mostrar_qr(datos)
+
+    def _ev_error_vinculacion(self, error: str):
+        self.poner_estado("No se pudo vincular", "#FDA29B")
+        messagebox.showerror("Vincular WhatsApp", f"WhatsApp rechazó la vinculación:\n{error}\n\n"
+                             "Cierre y vuelva a abrir el asistente para obtener un código QR nuevo.")
+
+    def _ev_vinculado(self, _):
+        self.cerrar_qr()
+        self.poner_estado("Vinculado. Conectando...")
+
+    def _ev_conectado(self, _):
+        self.reiniciando = False
+        self.cerrar_qr()
+        self.poner_estado("Conectado a WhatsApp")
+
+    def _ev_desconectado(self, _):
+        self.poner_estado("Sin conexión. Reintentando...", "#FFE08A")
+
+    def _ev_sesion_cerrada(self, forzar: bool):
+        """WhatsApp quitó el dispositivo (desde el celular o con "Desvincular"): se prepara un QR nuevo sin reiniciar."""
+        if self.reiniciando:
+            return
+        self.reiniciando = True
+        self.poner_estado("WhatsApp desvinculado. Preparando QR nuevo...", "#FFE08A")
+        # Se espera un momento para que neonize termine de borrar la sesión antes de limpiar y reconectar.
+        self.raiz.after(2000, lambda: self.reconectar_whatsapp(forzar))
+
+    def reconectar_whatsapp(self, forzar: bool = False):
+        self.puente.detener()
+        limpiar_sesion(forzar)
+        self.puente = Puente(self.eventos)
+        self.puente.iniciar()
+
+    def _ev_error_desvincular(self, texto: str):
+        messagebox.showwarning(
+            "Desvincular",
+            f"WhatsApp no confirmó la desvinculación ({texto}).\n\nLa sesión se borró en este equipo. Si el "
+            "dispositivo sigue apareciendo en el celular, quítelo en WhatsApp › Dispositivos vinculados.",
+        )
+
+    def _ev_error_conexion(self, texto: str):
+        self.poner_estado("No se pudo conectar", "#FFB4AB")
+        messagebox.showerror("WhatsApp", f"No se pudo conectar con WhatsApp:\n{texto}")
+
+    def _ev_gemini_ok(self, modelo: str):
+        self.info_gemini.configure(text=f"●  IA lista · {modelo}")
+
+    def _ev_gemini_error(self, texto: str):
+        self.info_gemini.configure(text="IA con errores", text_color="#FDA29B")
+        messagebox.showerror("Gemini", texto)
+
+    def obtener_chat(self, jid, nombre: str, alternos=(), manual: bool = False) -> tuple[str, Chat]:
+        """Chat abierto de este contacto, o uno nuevo si no tiene (o si el que tenía era de otro día).
+
+        Un mismo contacto puede llegar con su número o con su LID; `alternos` son sus otras formas.
+        """
+        claves = [f"{j.User}@{j.Server}" for j in (jid, *alternos) if j is not None]
+        clave = next((c for c in claves if c in self.chats), claves[0])
+        if clave in self.chats and self.chats[clave].fecha != datetime.now().date().isoformat():
+            self.cerrar_chat(clave)
+            clave = claves[0]
+        if clave not in self.chats:
+            self.chats[clave] = Chat(jid=jid, nombre=nombre, fecha=datetime.now().date().isoformat(),
+                                     manual=manual or any(c in self.manuales for c in claves))
+            self.orden.insert(0, clave)
+        return clave, self.chats[clave]
+
+    def _ev_propio(self, datos):
+        """El personal escribió desde el teléfono: esa conversación pasa a manual y el asistente no responde solo."""
+        candidatos, texto = datos
+        jid = next((j for j in candidatos if j.Server == "lid"), candidatos[0])  # los clientes llegan con su LID
+        numero = next((f"+{j.User}" for j in candidatos if j.Server == "s.whatsapp.net"), "Contacto")
+        clave, chat = self.obtener_chat(jid, numero, [j for j in candidatos if j is not jid], manual=True)
+        chat.manual, chat.pendiente, chat.urgente = True, False, False
+        chat.borrador, chat.origen = "", ""
+        self.agregar(chat, Mensaje("negocio", texto, datetime.now().strftime("%H:%M"), telefono=True))
+        if self.actual is None:
+            self.actual = clave
+        self.refrescar_lista()
+        if self.actual == clave:
+            self.mostrar_chat()
+        self.aviso.configure(text=f"📱 Escribiste a {chat.nombre} desde el teléfono: esa conversación queda en ✋ manual",
+                             text_color=TEXTO_SUAVE)
+
+    def _ev_mensaje(self, datos):
+        jid, nombre, texto, alterno = datos
+        clave, chat = self.obtener_chat(jid, nombre, [alterno])
+        chat.nombre = nombre
+        hora = datetime.now().strftime("%H:%M")
+        self.agregar(chat, Mensaje("cliente", texto, hora))
+        chat.respondido_en = 0.0
+
+        automatica = self.respuesta_automatica(clave, chat, texto)
+        if automatica:
+            resultado = automatica
+            chat.respondido_en, chat.cierre_preguntado = time.time(), False  # luego se le pregunta si finaliza
+        elif chat.manual:
+            resultado = Resultado(atender=True)
+            if self.recepcion.paso_hoy(clave) == "cierre":  # el personal le preguntó si finaliza: su respuesta sí cuenta
+                cierre = self.recepcion.procesar(clave, nombre, texto)
+                if cierre.cerrar:
+                    resultado = cierre
+                else:  # quiere seguir: lo atiende el personal, sin volver a mostrarle el menú
+                    self.recepcion.marcar_libre(clave)
+        else:
+            resultado = self.recepcion.procesar(clave, nombre, texto)
+        self.aplicar_resultado(clave, chat, texto, resultado)
+
+    def respuesta_automatica(self, clave: str, chat: Chat, texto: str) -> Resultado | None:
+        """Respuestas guardadas marcadas como automáticas (p. ej. ubicación, precios): se envían sin aprobación."""
+        if chat.manual or not self.recepcion.menu.get("activo") or re.fullmatch(r"\s*\d+\s*", texto):
+            return None  # un número es una opción del menú, no una pregunta
+        r = buscar_respuesta(texto, self.respuestas, solo_clara=True)
+        if not r or not r.get("automatica"):
+            return None
+        paso = self.recepcion.paso_hoy(clave)
+        if paso not in (None, "libre", "servicio", "cierre"):
+            # Recogiendo datos: solo si es claramente una pregunta; se responde y se repite el dato que se pedía.
+            if "?" not in texto:
+                return None
+            return Resultado(mensajes=[ajustar_saludo(r["respuesta"])] + self.recepcion.pregunta_actual(clave))
+        if paso != "servicio":  # con la lista de servicios a la vista, aún puede elegir
+            self.recepcion.marcar_libre(clave)
+        return Resultado(mensajes=[ajustar_saludo(r["respuesta"])])
+
+    def _ev_voto(self, datos):
+        jid, nombre, huellas = datos
+        clave, chat = self.obtener_chat(jid, nombre)
+        if huellas is not None and not huellas:
+            return  # el cliente quitó su voto
+        if chat.manual:
+            return
+        opcion = self.recepcion.opcion_votada(clave, huellas or [])
+        hora = datetime.now().strftime("%H:%M")
+        if opcion is None:
+            # No se pudo leer el voto: se le pide que escriba el número de la opción.
+            e = self.recepcion.estado.get(clave, {})
+            pedido = Encuesta("Disculpe, no pudimos leer su selección. Por favor responda con el número de la opción:",
+                              e.get("opciones", []))
+            if pedido.opciones and e.get("paso") != "libre":
+                self.agregar(chat, Mensaje("cliente", "☑️ (votó en la encuesta)", hora))
+                self.agregar(chat, Mensaje("negocio", pedido.como_texto(), hora, auto=True))
+                self.envios.put(("texto", chat.jid, pedido.como_texto()))
+                if self.actual == clave:
+                    self.mostrar_chat()
+            return
+        chat.nombre = nombre
+        self.agregar(chat, Mensaje("cliente", f"☑️ {opcion}", hora))
+        chat.respondido_en = 0.0
+        self.aplicar_resultado(clave, chat, opcion, self.recepcion.procesar(clave, nombre, opcion))
+
+    def aplicar_resultado(self, clave: str, chat: Chat, texto: str, resultado: Resultado):
+        hora = datetime.now().strftime("%H:%M")
+        for respuesta in resultado.mensajes:
+            if isinstance(respuesta, Imagen):
+                self.agregar(chat, Mensaje("negocio", respuesta.pie or f"🖼️ {respuesta.archivo.stem}", hora, auto=True,
+                                           imagen=str(respuesta.archivo)))
+                self.envios.put(("imagen", chat.jid, respuesta))
+                continue
+            self.agregar(chat, Mensaje("negocio", respuesta, hora, auto=True))
+            self.envios.put(("texto", chat.jid, respuesta))
+        if resultado.encuesta:
+            vista = "📊 " + resultado.encuesta.titulo + "\n" + "\n".join(f"○ {o}" for o in resultado.encuesta.opciones)
+            self.agregar(chat, Mensaje("negocio", vista, hora, auto=True))
+            self.envios.put(("encuesta", chat.jid, resultado.encuesta))
+        if resultado.resumen:
+            self.agregar(chat, Mensaje("sistema", resultado.resumen, hora))
+        self.actualizar_info_menu()
+        if resultado.cerrar:  # el cliente respondió que no necesita nada más
+            self.cerrar_chat(clave)
+            self.refrescar_lista()
+            self.mostrar_chat()
+            self.aviso.configure(text=f"✓ {chat.nombre} dio por finalizada la conversación", text_color=ACENTO)
+            return
+        if self.actual is None:
+            self.actual = clave
+        if not resultado.atender:  # el menú automático sigue atendiendo a este cliente
+            self.refrescar_lista()
+            if self.actual == clave:
+                self.mostrar_chat()
+            return
+
+        chat.urgente = chat.urgente or resultado.urgente
+        chat.pendiente = True
+        self.guardar_chats()
+        # Si el mensaje cierra el menú (p. ej. el nombre de la mascota), no se busca una respuesta guardada.
+        guardada = None if resultado.resumen else buscar_respuesta(texto, self.respuestas)
+        if guardada and not chat.redactando:
+            chat.borrador, chat.origen = ajustar_saludo(guardada["respuesta"]), guardada["tema"]
+        else:
+            self.redactar(clave)
+        self.refrescar_lista()
+        if self.actual == clave:
+            self.mostrar_chat()
+        self.raiz.bell()
+
+    def _ev_borrador(self, datos):
+        clave, texto, error = datos
+        chat = self.chats.get(clave)
+        if chat is None:  # la conversación se finalizó mientras se redactaba
+            return
+        chat.redactando = False
+        chat.borrador = texto if not error else ""
+        chat.origen = ""
+        if error:
+            self.aviso.configure(text=error, text_color="#F97066")
+        self.guardar_chats()
+        self.refrescar_lista()
+        if self.actual == clave:
+            self.mostrar_borrador()
+
+    def _ev_enviado(self, datos):
+        clave, texto, error = datos
+        self.btn_enviar.configure(state="normal")
+        if error:
+            messagebox.showerror("WhatsApp", f"No se pudo enviar el mensaje:\n{error}")
+            return
+        chat = self.chats.get(clave)
+        if chat is None:
+            return
+        self.agregar(chat, Mensaje("negocio", texto, datetime.now().strftime("%H:%M")))
+        chat.respondido_en, chat.cierre_preguntado = time.time(), False
+        manual = self.pasar_a_manual(chat)
+        self.marcar_atendido(clave)
+        if self.actual == clave:
+            self.mostrar_borrador()  # vacía el cuadro de respuesta
+        self.aviso.configure(text=f"✓ Enviado a {chat.nombre}" + manual, text_color=ACENTO)
+
+    def _ev_error_envio_auto(self, error: str):
+        self.aviso.configure(text=f"Falló un mensaje automático: {error}", text_color="#F97066")
+
+    # ---- acciones
+
+    def agregar(self, chat: Chat, m: Mensaje):
+        """Añade el mensaje a la conversación (se conserva completa hasta que se finalice)."""
+        chat.historial.append(m)
+        clave = f"{chat.jid.User}@{chat.jid.Server}"
+        if clave in self.orden:  # la conversación con actividad sube al principio de la lista
+            self.orden.remove(clave)
+            self.orden.insert(0, clave)
+        self.guardar_chats()
+
+    def guardar_chats(self):
+        """Guarda en disco poco después: varios cambios seguidos (p. ej. el saludo y la lista) se escriben una sola vez."""
+        if not self._guardado_pendiente:
+            self._guardado_pendiente = True
+            self.raiz.after(400, self.guardar_chats_ahora)
+
+    def guardar_chats_ahora(self):
+        self._guardado_pendiente = False
+        try:
+            guardar_conversaciones([self.chats[c] for c in self.orden])
+        except OSError as e:
+            self.aviso.configure(text=f"No se pudieron guardar las conversaciones: {e}", text_color="#F97066")
+
+    def cerrar_chat(self, clave: str):
+        """Cierra la conversación: sale de la lista y el próximo mensaje del cliente empieza con el saludo."""
+        self.chats.pop(clave, None)
+        if clave in self.orden:
+            self.orden.remove(clave)
+        self.recepcion.cerrar(clave)
+        if self.actual == clave:
+            self.actual = self.orden[0] if self.orden else None
+        self.guardar_chats()
+
+    def finalizar_conversacion(self):
+        if not self.actual:
+            return
+        chat = self.chats[self.actual]
+        despedir = messagebox.askyesnocancel(
+            "Finalizar conversación",
+            f"¿Finalizar la conversación con {chat.nombre}?\n\nSe quitará de la lista. Si vuelve a escribir, "
+            "recibirá de nuevo el saludo y el menú de bienvenida.\n\n"
+            "Sí = enviarle el mensaje de despedida y finalizar\nNo = finalizar sin enviar nada")
+        if despedir is None:
+            return
+        if despedir:
+            self.recepcion.nombre_actual = primer_nombre(chat.nombre)
+            self.envios.put(("texto", chat.jid, self.recepcion.texto("despedida")))
+        self.cerrar_chat(self.actual)
+        self.actualizar_info_menu()
+        self.refrescar_lista()
+        self.mostrar_chat()
+        self.aviso.configure(text=f"✓ Conversación con {chat.nombre} finalizada", text_color=ACENTO)
+
+    def revisar_conversaciones(self):
+        """Cada minuto: cierra las conversaciones de días anteriores y pregunta si finaliza a quien ya fue atendido."""
+        hoy = datetime.now().date().isoformat()
+        viejas = [c for c in self.orden if self.chats[c].fecha != hoy]
+        for clave in viejas:
+            self.cerrar_chat(clave)
+        if viejas:
+            self.actualizar_info_menu()
+            self.refrescar_lista()
+            self.mostrar_chat()
+        minutos = self.recepcion.menu.get("minutos_cierre", 0)
+        if self.recepcion.menu.get("activo") and minutos:
+            for clave in list(self.orden):
+                chat = self.chats[clave]
+                if (chat.respondido_en and not chat.pendiente and not chat.cierre_preguntado and not chat.manual
+                        and time.time() - chat.respondido_en >= minutos * 60):
+                    self.preguntar_cierre(clave)
+        self.raiz.after(60_000, self.revisar_conversaciones)
+
+    def cambiar_nombre_negocio(self):
+        """Cambia el nombre de la clínica: se usa en los mensajes, en la IA y en la firma, y se guarda en .env."""
+        dialogo = ctk.CTkInputDialog(title="Nombre de la clínica",
+                                     text=f"Nombre actual: {NOMBRE_NEGOCIO}\n\nEscriba el nuevo nombre de la clínica:")
+        nuevo = (dialogo.get_input() or "").strip()
+        if not nuevo or nuevo == NOMBRE_NEGOCIO:
+            return
+        self.aplicar_nombre_negocio(nuevo)
+
+    def aplicar_nombre_negocio(self, nuevo: str):
+        global NOMBRE_NEGOCIO, FIRMA
+        if FIRMA and NOMBRE_NEGOCIO in FIRMA:  # "Atentamente, el equipo de <nombre>" sigue el cambio
+            FIRMA = FIRMA.replace(NOMBRE_NEGOCIO, nuevo)
+            guardar_en_env("FIRMA", FIRMA)
+        NOMBRE_NEGOCIO = nuevo
+        guardar_en_env("NOMBRE_NEGOCIO", nuevo)
+        self.titulo_negocio.configure(text=nuevo)
+        self.raiz.title(f"Asistente WhatsApp - {nuevo}")
+        self.aviso.configure(text=f"✓ Nombre de la clínica: {nuevo}", text_color=ACENTO)
+
+    def cambiar_modo(self):
+        """Automático: el menú y las preguntas de cierre atienden al cliente. Manual: solo responde el personal."""
+        if not self.actual:
+            return
+        chat = self.chats[self.actual]
+        chat.manual = not chat.manual
+        # Se recuerda para este contacto: sus próximas conversaciones empiezan en el mismo modo.
+        (self.manuales.add if chat.manual else self.manuales.discard)(self.actual)
+        try:
+            CONTACTOS_MANUALES.write_text(json.dumps(sorted(self.manuales)), encoding="utf-8")
+        except OSError:
+            pass
+        self.guardar_chats()
+        self.refrescar_lista()
+        self.mostrar_chat()
+        if chat.manual:
+            self.aviso.configure(text=f"✋ {chat.nombre} en manual: el asistente no le responderá solo (ni en el futuro)",
+                                 text_color=TEXTO_SUAVE)
+        elif not self.recepcion.menu.get("activo"):
+            self.aviso.configure(text="Las respuestas automáticas están apagadas para todos (interruptor de la izquierda)",
+                                 text_color="#FDB022")
+        else:
+            self.aviso.configure(text=f"🤖 {chat.nombre} en modo automático", text_color=ACENTO)
+
+    def cambiar_fondo_ventana(self, modo: str):
+        aplicar_fondo_ventana(self.raiz, modo, int(self.transparencia.get()))
+        guardar_en_env("FONDO_VENTANA", modo)
+        # El control de transparencia solo tiene sentido en el modo Translúcido.
+        if modo == "Translúcido":
+            self.fila_transparencia.pack(fill="x", pady=(6, 0), after=self.fila_fondo)
+        else:
+            self.fila_transparencia.pack_forget()
+
+    def cambiar_transparencia(self, valor: float):
+        self.valor_transparencia.configure(text=f"{int(valor)} %")
+        aplicar_fondo_ventana(self.raiz, self.fondo_ventana.get(), int(valor))
+        # Se guarda al soltar el control, no en cada movimiento.
+        if getattr(self, "_guardar_transparencia", None):
+            self.raiz.after_cancel(self._guardar_transparencia)
+        self._guardar_transparencia = self.raiz.after(
+            600, lambda: guardar_en_env("TRANSPARENCIA", str(int(self.transparencia.get()))))
+
+    def cambiar_automatico_general(self):
+        self.recepcion.menu["activo"] = bool(self.auto_general.get())
+        guardar_menu(self.recepcion.menu)
+        self.actualizar_info_menu()
+
+    def preguntar_cierre(self, clave: str | None = None):
+        """Envía al cliente la pregunta de si da por finalizada la conversación."""
+        clave = clave or self.actual
+        if not clave:
+            return
+        chat = self.chats[clave]
+        texto = self.recepcion.preguntar_cierre(clave, chat.nombre)
+        chat.cierre_preguntado = True
+        self.agregar(chat, Mensaje("negocio", texto, datetime.now().strftime("%H:%M"), auto=True))
+        self.envios.put(("texto", chat.jid, texto))
+        self.refrescar_lista()
+        if self.actual == clave:
+            self.mostrar_chat()
+
+    def _enviador(self):
+        # Cada chat tiene su propia fila y su propio hilo: los mensajes de un cliente salen en orden, pero varios
+        # clientes se atienden a la vez (antes uno esperaba a que terminaran los mensajes de todos los demás).
+        filas: dict[str, queue.Queue] = {}
+        candado = threading.Lock()
+
+        def trabajador(clave: str, fila: queue.Queue):
+            while True:
+                try:
+                    envio = fila.get(timeout=60)
+                except queue.Empty:
+                    with candado:  # sin mensajes en un minuto: el hilo de este chat termina
+                        if fila.empty():
+                            filas.pop(clave, None)
+                            return
+                    continue
+                self._enviar_uno(*envio)
+
+        while True:
+            envio = self.envios.get()
+            clave = f"{envio[1].User}@{envio[1].Server}"
+            with candado:
+                fila = filas.get(clave)
+                if fila is None:
+                    fila = filas[clave] = queue.Queue()
+                    threading.Thread(target=trabajador, args=(clave, fila), daemon=True).start()
+                fila.put(envio)
+
+    def _enviar_uno(self, tipo: str, jid, contenido):
+        try:
+            # "escribiendo..." un momento, según lo largo del mensaje, como lo haría una persona.
+            largo = len(contenido) if isinstance(contenido, str) else 60
+            try:
+                self.puente.escribiendo(jid)
+            except Exception:  # noqa: BLE001 - el aviso es opcional; si falla, se envía igual
+                pass
+            time.sleep(min(0.6 + largo / 250, 2.0))
+            if tipo == "encuesta":
+                self.puente.enviar_encuesta(jid, contenido)
+            elif tipo == "imagen":
+                self.puente.enviar_imagen(jid, str(contenido.archivo), contenido.pie)
+            else:
+                self.puente.enviar(jid, contenido)
+        except Exception as e:  # noqa: BLE001 - se muestra al usuario
+            self.eventos.put(("error_envio_auto", str(e)))
+        time.sleep(0.3)
+
+    def actualizar_info_menu(self):
+        if bool(self.auto_general.get()) != bool(self.recepcion.menu.get("activo")):
+            # p. ej. si se cambió desde la ventana del menú
+            self.auto_general.select() if self.recepcion.menu.get("activo") else self.auto_general.deselect()
+        if self.recepcion.menu.get("activo"):
+            n = self.recepcion.en_menu_hoy()
+            self.info_menu.configure(text=f"●  Menú activo · {n} cliente(s) en el menú ahora", text_color=LATERAL_ACENTO)
+        else:
+            self.info_menu.configure(text="●  Menú de bienvenida desactivado", text_color=LATERAL_SUAVE)
+
+    def abrir_editor_menu(self):
+        if self.editor_menu is not None and self.editor_menu.winfo_exists():
+            self.editor_menu.focus()
+            return
+        self.editor_menu = EditorMenu(self.raiz, self.recepcion.menu, self.al_guardar_menu)
+
+    def al_guardar_menu(self, menu: dict):
+        self.recepcion.menu = menu
+        guardar_menu(menu)
+        self.actualizar_info_menu()
+
+    def _comprobar_gemini(self):
+        try:
+            self.eventos.put(("gemini_ok", self.redactor.elegir_modelo()))
+        except Exception as e:  # noqa: BLE001 - se muestra al usuario
+            self.eventos.put(("gemini_error", explicar_error(e)))
+
+    def redactar(self, clave: str, notas: str = ""):
+        chat = self.chats[clave]
+        chat.redactando = True
+        historial = [(m.rol, m.texto) for m in chat.historial[-MAX_HISTORIAL:]]
+        referencia = referencia_respuestas(self.respuestas)
+
+        def trabajo():
+            try:
+                self.eventos.put(("borrador", (clave, self.redactor.redactar(historial, notas, referencia), None)))
+            except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                self.eventos.put(("borrador", (clave, "", explicar_error(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+        if self.actual == clave:
+            self.mostrar_borrador()
+
+    def regenerar(self):
+        if self.actual:
+            self.aviso.configure(text="")
+            self.redactar(self.actual, self.notas.get().strip())
+            self.refrescar_lista()
+
+    def menu_guardadas(self):
+        menu = tk.Menu(self.raiz, tearoff=0, font=("Segoe UI", 11))
+        for r in self.respuestas:
+            menu.add_command(label=r["tema"], command=lambda r=r: self.usar_guardada(r))
+        if self.respuestas:
+            menu.add_separator()
+        menu.add_command(label="📝 Editar respuestas guardadas...", command=self.abrir_editor)
+        x = self.btn_guardadas.winfo_rootx()
+        y = self.btn_guardadas.winfo_rooty() - 28 * (len(self.respuestas) + 2)
+        menu.tk_popup(x, y)
+
+    def usar_guardada(self, r: dict):
+        if not self.actual or self.chats[self.actual].redactando:
+            return
+        chat = self.chats[self.actual]
+        chat.borrador, chat.origen = ajustar_saludo(r["respuesta"]), r["tema"]
+        self.mostrar_borrador()
+
+    def abrir_editor(self):
+        if self.editor is not None and self.editor.winfo_exists():
+            self.editor.focus()
+            return
+        self.editor = EditorRespuestas(self.raiz, self.respuestas, self.al_guardar_respuestas)
+
+    def al_guardar_respuestas(self, respuestas: list[dict]):
+        self.respuestas = respuestas
+        guardar_respuestas(respuestas)
+
+    def enviar(self):
+        if not self.actual or self.chats[self.actual].redactando:
+            return
+        texto = self.borrador.get("1.0", "end").strip()
+        if not texto:
+            return
+        if "[" in texto and "]" in texto and not messagebox.askyesno(
+            "Revisar respuesta", "La respuesta tiene datos entre [corchetes] sin completar.\n¿Enviarla igualmente?"
+        ):
+            return
+        clave, chat = self.actual, self.chats[self.actual]
+        self.btn_enviar.configure(state="disabled")
+        self.aviso.configure(text="Enviando...", text_color=TEXTO_SUAVE)
+
+        def trabajo():
+            try:
+                self.puente.enviar(chat.jid, texto)
+                self.eventos.put(("enviado", (clave, texto, None)))
+            except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                self.eventos.put(("enviado", (clave, texto, str(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def enviar_imagen_manual(self):
+        """Envía una imagen elegida por el personal (p. ej. un esquema, una receta o una foto) al chat abierto."""
+        if not self.actual:
+            return
+        ruta = filedialog.askopenfilename(parent=self.raiz, title="Enviar imagen",
+                                          initialdir=str(CARPETA / "imagenes"),
+                                          filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp"), ("Todos", "*.*")])
+        if not ruta:
+            return
+        clave, chat = self.actual, self.chats[self.actual]
+        self.aviso.configure(text="Enviando imagen...", text_color=TEXTO_SUAVE)
+
+        def trabajo():
+            try:
+                self.puente.enviar_imagen(chat.jid, ruta)
+                self.eventos.put(("imagen_enviada", (clave, ruta, None)))
+            except Exception as e:  # noqa: BLE001 - se muestra al usuario
+                self.eventos.put(("imagen_enviada", (clave, ruta, str(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _ev_imagen_enviada(self, datos):
+        clave, ruta, error = datos
+        if error:
+            messagebox.showerror("WhatsApp", f"No se pudo enviar la imagen:\n{error}")
+            self.aviso.configure(text="")
+            return
+        chat = self.chats.get(clave)
+        if chat is None:
+            return
+        self.agregar(chat, Mensaje("negocio", f"🖼️ {Path(ruta).name}", datetime.now().strftime("%H:%M"), imagen=ruta))
+        chat.respondido_en, chat.cierre_preguntado, chat.pendiente = time.time(), False, False
+        manual = self.pasar_a_manual(chat)
+        self.guardar_chats()
+        self.refrescar_lista()
+        if self.actual == clave:
+            self.mostrar_chat()
+        self.aviso.configure(text=f"✓ Imagen enviada a {chat.nombre}" + manual, text_color=ACENTO)
+
+    def pasar_a_manual(self, chat: Chat) -> str:
+        """Una persona del equipo ya atiende este chat: el menú y las respuestas automáticas se apagan solo aquí,
+        hasta que se finalice la conversación. Los demás chats siguen en automático."""
+        if chat.manual:
+            return ""
+        chat.manual = True
+        return " · el chat pasa a ✋ manual (el asistente ya no le responde solo)"
+
+    def descartar(self):
+        if self.actual:
+            self.marcar_atendido(self.actual)
+            self.mostrar_borrador()
+            self.aviso.configure(text="Respuesta descartada (no se envió nada)", text_color=TEXTO_SUAVE)
+
+    def desvincular(self):
+        if not messagebox.askyesno("Desvincular", "¿Desvincular este WhatsApp del asistente?\n\n"
+                                   "Después aparecerá un código QR nuevo para vincular otro (o el mismo) número."):
+            return
+        self.poner_estado("Desvinculando...", "#FFE08A")
+        puente = self.puente
+
+        def desvincular():
+            # logout() habla con los servidores de WhatsApp: se hace fuera de la interfaz para que no se congele.
+            try:
+                puente.desvincular()
+            except Exception as e:  # noqa: BLE001 - se avisa y se borra la sesión local de todas formas
+                self.eventos.put(("error_desvincular", str(e)))
+            self.eventos.put(("sesion_cerrada", True))
+
+        threading.Thread(target=desvincular, daemon=True).start()
+
+    # ---- vista
+
+    def marcar_atendido(self, clave: str):
+        """Ya no espera respuesta, pero la conversación sigue abierta hasta que se finalice."""
+        chat = self.chats[clave]
+        chat.borrador, chat.origen = "", ""
+        chat.urgente = chat.pendiente = False
+        self.guardar_chats()
+        self.refrescar_lista()
+        self.mostrar_chat()
+
+    def abrir(self, clave: str):
+        self.guardar_borrador()
+        self.actual = clave
+        self.notas.delete(0, "end")
+        self.aviso.configure(text="")
+        self.refrescar_lista()
+        self.mostrar_chat()
+
+    def guardar_borrador(self):
+        if self.actual and self.actual in self.chats and not self.chats[self.actual].redactando:
+            self.chats[self.actual].borrador = self.borrador.get("1.0", "end").strip()
+
+    def estado_chat(self, clave: str) -> tuple[str, str]:
+        """(tipo, texto) de la etiqueta de estado de una conversación; tipo es una clave de ESTADOS."""
+        chat = self.chats[clave]
+        paso = self.recepcion.estado.get(clave, {}).get("paso", "libre")
+        if chat.urgente:
+            return "urgente", "⚠ Posible urgencia"
+        if chat.redactando:
+            return "redactando", "✨ Redactando…"
+        if chat.pendiente:
+            return "pendiente", "● Por responder"
+        if chat.manual:
+            return "manual", "✋ Manual"
+        if paso == "cierre":
+            return "cierre", "❓ ¿Finaliza?"
+        if paso != "libre":
+            return "menu", "🤖 En el menú"
+        return "respondido", "✓ Respondido"
+
+    @staticmethod
+    def etiqueta_estado(padre, tipo: str, texto: str, oscuro: bool) -> ctk.CTkLabel:
+        fondo_oscuro, texto_oscuro, fondo_claro, texto_claro = ESTADOS[tipo]
+        return ctk.CTkLabel(padre, text=texto, height=20, corner_radius=6, font=fuente(11, "bold"),
+                            fg_color=fondo_oscuro if oscuro else fondo_claro,
+                            text_color=texto_oscuro if oscuro else texto_claro)
+
+    def refrescar_lista(self):
+        """Pide redibujar la lista de chats; varias peticiones seguidas se juntan en un solo dibujo."""
+        if not self._lista_pendiente:
+            self._lista_pendiente = True
+            self.raiz.after_idle(self._dibujar_lista)
+
+    def _dibujar_lista(self):
+        self._lista_pendiente = False
+        filtro = normalizar(self.buscar.get().strip())
+        visibles = [c for c in self.orden if not filtro or filtro in normalizar(self.chats[c].nombre)
+                    or filtro.replace("+", "") in self.chats[c].numero]
+        self.contador.configure(text=str(len(self.orden)))
+        if self._lista_vacia is not None:
+            self._lista_vacia.destroy()
+            self._lista_vacia = None
+        # Tarjetas de chats que ya no se muestran (finalizados, filtrados o reemplazados por una conversación nueva).
+        for clave in [c for c, t in self._tarjetas.items() if c not in visibles or t["chat"] is not self.chats.get(c)]:
+            self._tarjetas.pop(clave)["marco"].destroy()
+        if not visibles:
+            texto = ("Sin resultados para la búsqueda." if self.orden else
+                     "Sin conversaciones abiertas\n\nLos mensajes nuevos\naparecerán aquí.")
+            self._lista_vacia = ctk.CTkLabel(self.lista, text=texto, font=fuente(12), text_color=LATERAL_SUAVE,
+                                             justify="center")
+            self._lista_vacia.grid(row=0, column=0, pady=40)
+            return
+        for i, clave in enumerate(visibles):
+            chat = self.chats[clave]
+            t = self._tarjetas.get(clave) or self._crear_tarjeta(clave, chat)
+            fondo = LATERAL_ELEGIDO if clave == self.actual else LATERAL
+            ultimo = next((m for m in reversed(chat.historial) if m.rol != "sistema"), None)
+            vista = ""
+            if ultimo:
+                vista = ("Tú: " if ultimo.rol == "negocio" else "") + ultimo.texto.replace("\n", " ")
+                vista = vista[:36] + "…" if len(vista) > 36 else vista
+            nuevos = {"fila": i, "fondo": fondo, "nombre": chat.nombre, "vista": vista,
+                      "hora": (ultimo.hora if ultimo else "", LATERAL_ACENTO if chat.pendiente else LATERAL_SUAVE),
+                      "estado": self.estado_chat(clave)}
+            viejos, t["valores"] = t["valores"], nuevos
+            # Solo se toca lo que cambió: reconfigurar widgets de CustomTkinter es lento.
+            if viejos.get("fila") != i:
+                t["marco"].grid(row=i, column=0, sticky="ew", pady=2)
+            if viejos.get("nombre") != chat.nombre:
+                t["nombre"].configure(text=chat.nombre[:24])
+                t["foto"].destroy()
+                t["foto"] = avatar(t["marco"], chat.nombre, fondo, 44)
+                t["foto"].grid(row=0, column=0, rowspan=3, padx=(10, 12), pady=10)
+                t["foto"].bind("<Button-1>", lambda _e, c=clave: self.abrir(c))
+            elif viejos.get("fondo") != fondo:
+                t["foto"].configure(bg=fondo)
+            if viejos.get("fondo") != fondo:
+                t["marco"].configure(fg_color=fondo)
+            if viejos.get("hora") != nuevos["hora"]:
+                t["hora"].configure(text=nuevos["hora"][0], text_color=nuevos["hora"][1])
+            if viejos.get("vista") != vista:
+                t["vista"].configure(text=vista)
+            if viejos.get("estado") != nuevos["estado"]:
+                tipo, texto = nuevos["estado"]
+                t["estado"].configure(text=texto, fg_color=ESTADOS[tipo][0], text_color=ESTADOS[tipo][1])
+        if self.actual in self.chats:  # el estado del encabezado cambia con la lista (p. ej. "Redactando...")
+            self._dibujar_cabecera(self.chats[self.actual])
+
+    def _crear_tarjeta(self, clave: str, chat: Chat) -> dict:
+        """Tarjeta de un chat en la lista; se crea una vez y luego solo se actualizan sus textos."""
+        marco = ctk.CTkFrame(self.lista, fg_color=LATERAL, corner_radius=12, cursor="hand2")
+        marco.grid_columnconfigure(1, weight=1)
+        t = {"chat": chat, "marco": marco, "valores": {}}
+        t["foto"] = avatar(marco, chat.nombre, LATERAL, 44)
+        t["foto"].grid(row=0, column=0, rowspan=3, padx=(10, 12), pady=10)
+        t["nombre"] = ctk.CTkLabel(marco, text=chat.nombre[:24], font=fuente(14, "bold"), text_color=LATERAL_TEXTO,
+                                   anchor="w")
+        t["nombre"].grid(row=0, column=1, sticky="ew", pady=(10, 0))
+        t["hora"] = ctk.CTkLabel(marco, text="", font=fuente(11), text_color=LATERAL_SUAVE)
+        t["hora"].grid(row=0, column=2, padx=(4, 12), pady=(10, 0), sticky="e")
+        t["vista"] = ctk.CTkLabel(marco, text="", font=fuente(12), text_color=LATERAL_SUAVE, anchor="w")
+        t["vista"].grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 12))
+        t["estado"] = self.etiqueta_estado(marco, "respondido", "", oscuro=True)
+        t["estado"].grid(row=2, column=1, sticky="w", pady=(3, 10))
+        t["valores"]["nombre"] = chat.nombre
+
+        def resaltar(_e, encima=True):
+            if clave != self.actual:
+                color = LATERAL_TARJETA if encima else LATERAL
+                marco.configure(fg_color=color)
+                t["foto"].configure(bg=color)
+                t["valores"]["fondo"] = color
+
+        marco.bind("<Enter>", resaltar)
+        marco.bind("<Leave>", lambda e: resaltar(e, encima=False))
+        for w in (marco, *marco.winfo_children()):
+            w.bind("<Button-1>", lambda _e: self.abrir(clave))
+        self._tarjetas[clave] = t
+        return t
+
+    def mostrar_chat(self):
+        """Pide redibujar la conversación abierta; varias peticiones seguidas se juntan en un solo dibujo."""
+        if not self._chat_pendiente:
+            self._chat_pendiente = True
+            self.raiz.after_idle(self._dibujar_chat)
+
+    def _dibujar_chat(self):
+        self._chat_pendiente = False
+        chat = self.chats.get(self.actual) if self.actual else None
+        ya_dibujados = self._dibujado[2] if chat and self._dibujado[:2] == (self.actual, id(chat)) else -1
+        if chat and 0 <= ya_dibujados <= len(chat.historial):
+            # Mismo chat: solo se añaden los mensajes nuevos (redibujar todo con cada mensaje traba la ventana).
+            self._dibujar_cabecera(chat)
+            for i in range(ya_dibujados + 1, len(chat.historial) + 1):
+                self.burbuja(i, chat.historial[i - 1])
+            if len(chat.historial) > ya_dibujados:
+                self.bajar_scroll()
+            self._dibujado = (self.actual, id(chat), len(chat.historial))
+            self.mostrar_borrador(forzar=False)
+            return
+        for hijo in self.burbujas.winfo_children():
+            hijo.destroy()
+        self.miniaturas: list[ctk.CTkImage] = []  # referencias para que Tk no borre las imágenes
+        self._dibujado = (self.actual, id(chat), len(chat.historial)) if chat else (None, 0, 0)
+
+        if not self.actual:
+            self._dibujar_cabecera(None)
+            if not self.cabecera_chat.winfo_children():
+                ctk.CTkLabel(self.cabecera_chat, text="Asistente de WhatsApp", font=fuente(16, "bold"),
+                             text_color=TEXTO).grid(row=0, column=0, padx=24, sticky="w")
+            vacio = ctk.CTkFrame(self.burbujas, fg_color="transparent")
+            vacio.grid(row=0, column=0, pady=130)
+            ctk.CTkLabel(vacio, text="💬", width=76, height=76, corner_radius=38, fg_color=SELECCION,
+                         font=fuente(32)).pack()
+            ctk.CTkLabel(vacio, text="Todo al día", font=fuente(18, "bold"), text_color=TEXTO).pack(pady=(16, 4))
+            ctk.CTkLabel(vacio, text="Cuando un cliente escriba, verás aquí la conversación\n"
+                                     "y una respuesta lista para revisar y enviar.",
+                         font=fuente(13), text_color=TEXTO_SUAVE, justify="center").pack()
+            self.tarjeta.grid_remove()
+            return
+
+        self.tarjeta.grid()
+        self._dibujar_cabecera(chat)
+        cabeza = ctk.CTkFrame(self.burbujas, fg_color="transparent")
+        cabeza.grid(row=0, column=0, pady=(14, 6))
+        ctk.CTkLabel(cabeza, text=f"Hoy · {datetime.now():%d/%m/%Y}" if chat.fecha == datetime.now().date().isoformat()
+                     else chat.fecha, font=fuente(11, "bold"), text_color=TEXTO_SUAVE, fg_color=PANEL, corner_radius=8,
+                     height=24).pack()
+        # Solo los últimos mensajes: dibujar una conversación muy larga de una vez traba la ventana.
+        inicio = 1 if self._ver_todo == id(chat) else max(1, len(chat.historial) - MENSAJES_VISIBLES + 1)
+        if inicio > 1:
+            ctk.CTkButton(cabeza, text=f"⬆ Ver {inicio - 1} mensaje(s) anteriores", height=26, corner_radius=13,
+                          font=fuente(11, "bold"), fg_color=SELECCION, hover_color=RELLENO_HOVER, text_color=ACENTO,
+                          command=lambda: self.ver_anteriores(chat)).pack(pady=(6, 0))
+        for i in range(inicio, len(chat.historial) + 1):
+            self.burbuja(i, chat.historial[i - 1])
+        self.bajar_scroll()
+        self.mostrar_borrador()
+
+    def ver_anteriores(self, chat: Chat):
+        self._ver_todo = id(chat)
+        self._dibujado = (None, 0, 0)  # obliga a dibujar la conversación completa
+        self.mostrar_chat()
+
+    def _dibujar_cabecera(self, chat: Chat | None):
+        """Encabezado del chat abierto: avatar, nombre, estado, modo Automático / Manual y acciones."""
+        firma = (self.actual, id(chat), chat and chat.nombre, chat and chat.manual,
+                 self.estado_chat(self.actual) if chat else None)
+        if firma == getattr(self, "_cabecera_dibujada", None):
+            return  # no cambió nada: rehacerla con cada mensaje es lo que más tardaba
+        self._cabecera_dibujada = firma
+        for hijo in self.cabecera_chat.winfo_children():
+            hijo.destroy()
+        if chat is None:
+            return
+        avatar(self.cabecera_chat, chat.nombre, PANEL, 44).grid(row=0, column=0, padx=(22, 12))
+        datos = ctk.CTkFrame(self.cabecera_chat, fg_color="transparent")
+        datos.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(datos, text=chat.nombre, font=fuente(16, "bold"), text_color=TEXTO, anchor="w").pack(anchor="w")
+        linea = ctk.CTkFrame(datos, fg_color="transparent")
+        linea.pack(anchor="w")
+        ctk.CTkLabel(linea, text=chat.numero or "WhatsApp", font=fuente(12), text_color=TEXTO_SUAVE).pack(side="left")
+        tipo, texto = self.estado_chat(self.actual)
+        self.etiqueta_estado(linea, tipo, texto, oscuro=True).pack(side="left", padx=10)
+
+        acciones = ctk.CTkFrame(self.cabecera_chat, fg_color="transparent")
+        acciones.grid(row=0, column=2, padx=(8, 20))
+        # Selector Automático / Manual
+        selector = ctk.CTkFrame(acciones, fg_color=FONDO, corner_radius=10, border_width=1, border_color=BORDE)
+        selector.pack(side="left", padx=(0, 12))
+        for etiqueta, manual in (("🤖 Automático", False), ("✋ Manual", True)):
+            activo = chat.manual == manual
+            ctk.CTkButton(selector, text=etiqueta, width=104, height=30, corner_radius=8, font=fuente(12, "bold"),
+                          fg_color=RELLENO if activo else "transparent",
+                          hover_color=RELLENO_HOVER if activo else BORDE,
+                          text_color="white" if activo else TEXTO_SUAVE,
+                          command=None if activo else self.cambiar_modo).pack(side="left", padx=3, pady=3)
+        ctk.CTkButton(acciones, text="❓ Preguntar si finaliza", command=self.preguntar_cierre, width=160, height=36,
+                      corner_radius=10, font=fuente(12), fg_color=PANEL, hover_color=FONDO, text_color=TEXTO,
+                      border_width=1, border_color=BORDE).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(acciones, text="✔ Finalizar", command=self.finalizar_conversacion, width=110, height=36,
+                      corner_radius=10, font=fuente(12, "bold"), fg_color=RELLENO, hover_color=RELLENO_HOVER,
+                      border_width=1, border_color=ACENTO, text_color="white").pack(side="left")
+
+    def burbuja(self, fila: int, m: Mensaje):
+        if m.rol == "sistema":  # ficha interna con la solicitud recogida por el menú
+            urgente = "URGENCIA" in m.texto
+            ficha = ctk.CTkFrame(self.burbujas, fg_color="#3A1C1A" if urgente else "#241D0E", corner_radius=14,
+                                 border_width=1, border_color="#7A2E2A" if urgente else "#6B5214")
+            ficha.grid(row=fila, column=0, padx=60, pady=10)
+            self.ficha_datos(ficha, m.texto)
+            return
+        del_cliente = m.rol == "cliente"
+        contenedor = ctk.CTkFrame(self.burbujas, fg_color="transparent")
+        contenedor.grid(row=fila, column=0, sticky="w" if del_cliente else "e", padx=22, pady=3)
+        globo = ctk.CTkFrame(contenedor, fg_color=BURBUJA_CLIENTE if del_cliente else BURBUJA_NEGOCIO, corner_radius=14,
+                             border_width=1 if del_cliente else 0, border_color=BORDE)
+        globo.pack()
+        if m.imagen and Path(m.imagen).exists():
+            try:
+                foto = Image.open(m.imagen)
+                foto.thumbnail((260, 260))
+                miniatura = ctk.CTkImage(light_image=foto, size=foto.size)
+                self.miniaturas.append(miniatura)
+                ctk.CTkLabel(globo, image=miniatura, text="").pack(padx=8, pady=(8, 0))
+            except OSError:
+                pass
+        texto = ctk.CTkLabel(globo, text=m.texto, font=fuente(14), text_color=TEXTO, wraplength=460,
+                             justify="left", anchor="w")
+        texto.pack(padx=14, pady=(10, 0), anchor="w")
+        pie = ctk.CTkFrame(globo, fg_color="transparent")
+        pie.pack(fill="x", padx=12, pady=(0, 6))
+        copiar = ctk.CTkLabel(pie, text="📋 Copiar", font=fuente(10, "bold"), text_color=ACENTO, cursor="hand2")
+        copiar.pack(side="left", padx=(0, 12))
+        marca = ("" if del_cliente else "  📱 desde el teléfono ✓✓" if m.telefono
+                 else "  🤖 automático ✓✓" if m.auto else "  ✓✓")
+        ctk.CTkLabel(pie, text=m.hora + marca, font=fuente(10), text_color=TEXTO_SUAVE).pack(side="right")
+        # Para copiar el mensaje: "📋 Copiar", doble clic o clic derecho sobre el texto.
+        for w, evento in ((copiar, "<Button-1>"), (texto, "<Double-Button-1>"), (texto, "<Button-3>")):
+            w.bind(evento, lambda _e, t=m.texto: self.copiar(t))
+
+    def ficha_datos(self, ficha: ctk.CTkFrame, resumen: str):
+        """Resumen de la solicitud con un botón para copiar cada dato (para crear la historia clínica sin transcribir)."""
+        lineas = resumen.splitlines()
+        cabecera = ctk.CTkFrame(ficha, fg_color="transparent")
+        cabecera.pack(fill="x", padx=16, pady=(10, 4))
+        ctk.CTkLabel(cabecera, text=lineas[0] if lineas else "", font=fuente(13, "bold"), text_color=TEXTO,
+                     wraplength=330, justify="left").pack(side="left")
+        ctk.CTkButton(cabecera, text="📋 Copiar todo", width=110, height=26, corner_radius=13, font=fuente(11, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER,
+                      command=lambda: self.copiar("\n".join(lineas[1:]))).pack(side="right", padx=(12, 0))
+        # "Campo: valor"; una línea sin ":" continúa el valor anterior (p. ej. un teléfono en otra línea).
+        datos: list[list[str]] = []
+        for linea in lineas[1:]:
+            if ": " in linea:
+                datos.append(linea.split(": ", 1))
+            elif datos:
+                datos[-1][1] += "\n" + linea
+        for campo, valor in datos:
+            fila = ctk.CTkFrame(ficha, fg_color="transparent")
+            fila.pack(fill="x", padx=16, pady=1)
+            ctk.CTkLabel(fila, text=f"{campo}:", font=fuente(12, "bold"), text_color=TEXTO_SUAVE, width=130,
+                         anchor="nw", justify="left", wraplength=130).pack(side="left", anchor="n")
+            etiqueta = ctk.CTkLabel(fila, text=valor.strip(), font=fuente(13), text_color=TEXTO, anchor="w",
+                                    justify="left", wraplength=250, cursor="hand2")
+            etiqueta.pack(side="left", fill="x", expand=True, anchor="n")
+            ctk.CTkButton(fila, text="📋", width=30, height=24, corner_radius=12, font=fuente(12),
+                          fg_color="transparent", hover_color="#3D3218", text_color=TEXTO,
+                          command=lambda v=valor.strip(): self.copiar(v)).pack(side="right", anchor="n")
+            etiqueta.bind("<Button-1>", lambda _e, v=valor.strip(): self.copiar(v))
+        ctk.CTkFrame(ficha, fg_color="transparent", height=8).pack()
+
+    def copiar(self, texto: str):
+        self.raiz.clipboard_clear()
+        self.raiz.clipboard_append(texto)
+        vista = texto.replace("\n", " ")
+        self.aviso.configure(text=f"📋 Copiado: {vista[:45]}{'…' if len(vista) > 45 else ''}", text_color=ACENTO)
+
+    def bajar_scroll(self):
+        self.raiz.update_idletasks()
+        lienzo = getattr(self.burbujas, "_parent_canvas", None)
+        if lienzo is not None:
+            lienzo.yview_moveto(1.0)
+
+    def mostrar_borrador(self, forzar: bool = True):
+        """Pone en el cuadro de respuesta el borrador del chat. Sin `forzar` no toca lo que el personal está
+        escribiendo, a menos que el borrador haya cambiado (p. ej. llegó uno nuevo de la IA)."""
+        if not self.actual:
+            return
+        chat = self.chats[self.actual]
+        estado = (self.actual, chat.borrador, chat.redactando, chat.origen)
+        if not forzar and estado == self._borrador_mostrado:
+            return
+        self._borrador_mostrado = estado
+        self.borrador.configure(state="normal")
+        self.borrador.delete("1.0", "end")
+        self.titulo_borrador.configure(text=f"📌  Respuesta guardada: {chat.origen}" if chat.origen else "✨  Respuesta con IA")
+        if chat.redactando:
+            self.borrador.insert("1.0", "✨ Redactando una respuesta formal...")
+            self.borrador.configure(state="disabled", text_color=TEXTO_SUAVE)
+            self.btn_enviar.configure(state="disabled")
+        else:
+            self.borrador.insert("1.0", chat.borrador)
+            self.borrador.configure(text_color=TEXTO)
+            self.btn_enviar.configure(state="normal")
+
+    def mostrar_qr(self, datos: str):
+        matriz = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_L)
+        matriz.add_data(datos)
+        celdas = matriz.get_matrix()
+        tam = 7
+        if self.ventana_qr is None:
+            self.ventana_qr = ctk.CTkToplevel(self.raiz, fg_color=PANEL)
+            self.ventana_qr.title("Vincular WhatsApp")
+            self.ventana_qr.resizable(False, False)
+            self.ventana_qr.attributes("-topmost", True)
+            ctk.CTkLabel(self.ventana_qr, text="Vincula tu WhatsApp", font=fuente(18, "bold"), text_color=TEXTO).pack(pady=(18, 4))
+            ctk.CTkLabel(
+                self.ventana_qr, font=fuente(12), text_color=TEXTO_SUAVE, justify="center",
+                text="En el teléfono: WhatsApp › Ajustes › Dispositivos vinculados ›\nVincular un dispositivo, y escanea este código.",
+            ).pack(padx=20)
+            self.lienzo = tk.Canvas(self.ventana_qr, bg="white", highlightthickness=0)
+            self.lienzo.pack(padx=24, pady=18)
+        self.lienzo.config(width=len(celdas) * tam, height=len(celdas) * tam)
+        self.lienzo.delete("all")
+        for y, fila in enumerate(celdas):
+            for x, negro in enumerate(fila):
+                if negro:
+                    self.lienzo.create_rectangle(x * tam, y * tam, (x + 1) * tam, (y + 1) * tam, fill="black", width=0)
+
+    def cerrar_qr(self):
+        if self.ventana_qr is not None:
+            self.ventana_qr.destroy()
+            self.ventana_qr = None
+
+
+class EditorRespuestas(ctk.CTkToplevel):
+    """Ventana para crear, cambiar y borrar las respuestas guardadas."""
+
+    def __init__(self, padre, respuestas: list[dict], al_guardar):
+        super().__init__(padre, fg_color=FONDO)
+        self.respuestas = [dict(r) for r in respuestas]
+        self.al_guardar = al_guardar
+        self.indice: int | None = None
+
+        self.title("Respuestas guardadas")
+        self.geometry("900x640")
+        self.minsize(720, 460)
+        self.transient(padre)
+        self.after(100, self.lift)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        izquierda = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0, width=250)
+        izquierda.grid(row=0, column=0, sticky="nsw")
+        izquierda.grid_propagate(False)
+        izquierda.grid_rowconfigure(1, weight=1)
+        izquierda.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(izquierda, text="TEMAS", font=fuente(11, "bold"), text_color=TEXTO_SUAVE, anchor="w").grid(
+            row=0, column=0, sticky="ew", padx=16, pady=(16, 6))
+        self.lista = ctk.CTkScrollableFrame(izquierda, fg_color=PANEL, scrollbar_button_color=BORDE)
+        self.lista.grid(row=1, column=0, sticky="nsew", padx=6)
+        self.lista.grid_columnconfigure(0, weight=1)
+        ctk.CTkButton(izquierda, text="＋  Nueva respuesta", height=38, corner_radius=19, font=fuente(13, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER, command=self.nueva).grid(row=2, column=0, sticky="ew", padx=14, pady=14)
+
+        derecha = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=18, border_width=1, border_color=BORDE)
+        derecha.grid(row=0, column=1, sticky="nsew", padx=18, pady=18)
+        derecha.grid_columnconfigure(0, weight=1)
+        derecha.grid_rowconfigure(5, weight=1)
+
+        estilo = dict(height=38, corner_radius=12, border_width=1, border_color=BORDE, fg_color=FONDO, font=fuente(13))
+        ctk.CTkLabel(derecha, text="Tema", font=fuente(13, "bold"), text_color=TEXTO, anchor="w").grid(
+            row=0, column=0, sticky="ew", padx=18, pady=(16, 2))
+        self.tema = ctk.CTkEntry(derecha, placeholder_text="Ej.: Horario", **estilo)
+        self.tema.grid(row=1, column=0, sticky="ew", padx=18)
+        ctk.CTkLabel(derecha, text="Palabras clave (separadas por comas)", font=fuente(13, "bold"), text_color=TEXTO,
+                     anchor="w").grid(row=2, column=0, sticky="ew", padx=18, pady=(12, 2))
+        self.claves = ctk.CTkEntry(derecha, placeholder_text="Ej.: horario, a que hora, abren", **estilo)
+        self.claves.grid(row=3, column=0, sticky="ew", padx=18)
+        ctk.CTkLabel(derecha, text="Respuesta (\"Buenos días\" se cambia solo según la hora; puedes dejar [datos] por completar)", font=fuente(13, "bold"),
+                     text_color=TEXTO, anchor="w").grid(row=4, column=0, sticky="ew", padx=18, pady=(12, 2))
+        self.texto = ctk.CTkTextbox(derecha, corner_radius=14, border_width=0, fg_color=BURBUJA_NEGOCIO,
+                                    text_color=TEXTO, font=fuente(14), wrap="word")
+        self.texto.grid(row=5, column=0, sticky="nsew", padx=18)
+        fila = ctk.CTkFrame(derecha, fg_color="transparent")
+        fila.grid(row=6, column=0, sticky="ew", padx=18, pady=(10, 0))
+        fila.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(fila, text="No usar si menciona:", font=fuente(12, "bold"), text_color=TEXTO).grid(
+            row=0, column=0, padx=(0, 8))
+        self.excluir = ctk.CTkEntry(fila, placeholder_text="Ej.: vacuna, cirugía (opcional)", **estilo)
+        self.excluir.grid(row=0, column=1, sticky="ew")
+        self.automatica = ctk.CTkCheckBox(
+            derecha, text="Enviar automáticamente, sin esperar aprobación (si el chat está en 🤖 Automático)",
+            font=fuente(12, "bold"), text_color=TEXTO, fg_color=RELLENO, hover_color=RELLENO_HOVER)
+        self.automatica.grid(row=7, column=0, sticky="w", padx=18, pady=(10, 0))
+
+        botones = ctk.CTkFrame(derecha, fg_color="transparent")
+        botones.grid(row=8, column=0, sticky="ew", padx=18, pady=16)
+        self.aviso = ctk.CTkLabel(botones, text="", font=fuente(12), text_color=ACENTO)
+        self.aviso.pack(side="left")
+        ctk.CTkButton(botones, text="Guardar", width=110, height=38, corner_radius=19, font=fuente(13, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER, command=self.guardar).pack(side="right")
+        ctk.CTkButton(botones, text="Eliminar", width=100, height=38, corner_radius=19, font=fuente(13),
+                      fg_color="transparent", hover_color="#3A1F1F", text_color="#F97066", border_width=1,
+                      border_color="#7A2E2A", command=self.eliminar).pack(side="right", padx=8)
+
+        self.refrescar()
+        if self.respuestas:
+            self.seleccionar(0)
+        else:
+            self.nueva()
+
+    def refrescar(self):
+        for hijo in self.lista.winfo_children():
+            hijo.destroy()
+        for i, r in enumerate(self.respuestas):
+            elegido = i == self.indice
+            ctk.CTkButton(
+                self.lista, text=r["tema"], anchor="w", height=36, corner_radius=10, font=fuente(13, "bold" if elegido else "normal"),
+                fg_color=SELECCION if elegido else "transparent", hover_color=SELECCION, text_color=TEXTO,
+                command=lambda i=i: self.seleccionar(i),
+            ).grid(row=i, column=0, sticky="ew", pady=1)
+
+    def cargar_campos(self, r: dict):
+        self.tema.delete(0, "end")
+        self.claves.delete(0, "end")
+        self.excluir.delete(0, "end")
+        if r.get("excluir"):
+            self.excluir.insert(0, ", ".join(r["excluir"]))
+        self.texto.delete("1.0", "end")
+        if r.get("tema"):
+            self.tema.insert(0, r["tema"])
+        if r.get("palabras_clave"):
+            self.claves.insert(0, ", ".join(r["palabras_clave"]))
+        self.texto.insert("1.0", r.get("respuesta", ""))
+        self.automatica.select() if r.get("automatica") else self.automatica.deselect()
+
+    def seleccionar(self, i: int):
+        self.indice = i
+        self.aviso.configure(text="")
+        self.cargar_campos(self.respuestas[i])
+        self.refrescar()
+
+    def nueva(self):
+        self.indice = None
+        self.aviso.configure(text="Nueva respuesta: rellena los campos y pulsa Guardar", text_color=TEXTO_SUAVE)
+        self.cargar_campos({})
+        self.refrescar()
+        self.tema.focus_set()
+
+    def guardar(self):
+        tema = self.tema.get().strip()
+        respuesta = self.texto.get("1.0", "end").strip()
+        claves = [c.strip() for c in self.claves.get().split(",") if c.strip()]
+        if not tema or not respuesta:
+            messagebox.showwarning("Faltan datos", "Escribe al menos el tema y la respuesta.", parent=self)
+            return
+        if not claves and not messagebox.askyesno(
+            "Sin palabras clave",
+            "Sin palabras clave esta respuesta no se usará automáticamente;\nsolo podrás elegirla desde el menú 📌 Guardadas.\n\n¿Guardar igualmente?",
+            parent=self,
+        ):
+            return
+        registro = {"tema": tema, "palabras_clave": claves, "respuesta": respuesta,
+                    "automatica": bool(self.automatica.get()),
+                    "excluir": [c.strip() for c in self.excluir.get().split(",") if c.strip()]}
+        if self.indice is None:
+            self.respuestas.append(registro)
+            self.indice = len(self.respuestas) - 1
+        else:
+            self.respuestas[self.indice] = registro
+        self.al_guardar([dict(r) for r in self.respuestas])
+        self.refrescar()
+        self.aviso.configure(text="✓ Guardado", text_color=ACENTO)
+
+    def eliminar(self):
+        if self.indice is None:
+            self.nueva()
+            return
+        tema = self.respuestas[self.indice]["tema"]
+        if not messagebox.askyesno("Eliminar", f"¿Eliminar la respuesta \"{tema}\"?", parent=self):
+            return
+        del self.respuestas[self.indice]
+        self.al_guardar([dict(r) for r in self.respuestas])
+        if self.respuestas:
+            self.seleccionar(0)
+        else:
+            self.nueva()
+        self.aviso.configure(text=f"✓ \"{tema}\" eliminada", text_color=ACENTO)
+
+
+class EditorMenu(ctk.CTkToplevel):
+    """Ventana para activar el menú de bienvenida y cambiar sus servicios y textos."""
+
+    TEXTOS = [
+        ("saludo", "Saludo (primer mensaje del día)", 70),
+        ("encuesta_servicio", "Pregunta de la lista de servicios", 50),
+        ("intro_historia", "Mensaje al elegir un servicio con cita", 50),
+        ("encuesta_historia", "Pregunta: ¿ya tiene historia clínica? (opciones: Sí / No)", 50),
+        ("pedir_cedula", "Si ya es paciente: pedir la cédula", 50),
+        ("pedir_paciente", "Si ya es paciente: pedir el nombre de la mascota", 50),
+        ("pedir_cedula_revision", "Servicios que solo piden cédula (p. ej. Revisión de consulta): pedir la cédula", 50),
+        ("volver_atras", "Cuando el cliente elige \"0 · Volver atrás\"", 40),
+        ("pregunta_control", "¿Primera vez o revisión de control? ({opcion} = especialidad elegida)", 50),
+        ("pista_volver", "Recordatorio de cómo volver atrás (tras elegir un servicio sin lista)", 50),
+        ("datos_nuevo", "Si es nuevo: mensaje antes de pedir los datos", 70),
+        ("nuevo_mascota", "Paciente nuevo · nombre de la mascota", 40),
+        ("nuevo_especie", "Paciente nuevo · perro o gato (1 = Perro, 2 = Gato)", 70),
+        ("nuevo_sexo", "Paciente nuevo · sexo (1 = Macho, 2 = Hembra)", 70),
+        ("nuevo_raza", "Paciente nuevo · raza", 40),
+        ("nuevo_color", "Paciente nuevo · color", 40),
+        ("nuevo_edad", "Paciente nuevo · fecha de nacimiento o edad", 40),
+        ("nuevo_propietario", "Paciente nuevo · nombre completo del propietario", 40),
+        ("nuevo_cedula", "Paciente nuevo · cédula", 40),
+        ("nuevo_direccion", "Paciente nuevo · dirección", 40),
+        ("nuevo_telefonos", "Paciente nuevo · teléfonos", 40),
+        ("nuevo_correo", "Paciente nuevo · correo electrónico", 40),
+        ("nuevo_familiar", "Paciente nuevo · nombre y teléfono de un familiar", 50),
+        ("dato_invalido", "Si un dato obligatorio no es válido ({ayuda} = cómo responder)", 50),
+        ("pregunta_producto", "Productos de la tienda: pregunta", 60),
+        ("otra_consulta", "Pasar directo al personal: mensaje", 50),
+        ("final", "Mensaje final (al terminar el menú)", 70),
+        ("pregunta_cierre", "Pregunta si da por finalizada la conversación (1 = sí finaliza, 2 = otra consulta)", 80),
+        ("despedida", "Despedida (cuando el cliente finaliza)", 70),
+        ("continuar", "Si el cliente tiene otra consulta", 50),
+        ("opcion_invalida", "Si responde algo que no es una opción", 50),
+        ("cedula_invalida", "Si la cédula no es válida", 50),
+    ]
+
+    def __init__(self, padre, menu: dict, al_guardar):
+        super().__init__(padre, fg_color=FONDO)
+        self.menu = json.loads(json.dumps(menu))
+        self.al_guardar = al_guardar
+        self.filas: list[tuple] = []  # (nombre, flujo, bloque, aviso, número) de cada servicio
+
+        self.title("Menú de bienvenida")
+        self.geometry("820x700")
+        self.minsize(700, 520)
+        self.transient(padre)
+        self.after(100, self.lift)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        cabecera = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0)
+        cabecera.grid(row=0, column=0, sticky="ew")
+        self.activo = ctk.CTkSwitch(cabecera, text="Menú automático activado", font=fuente(14, "bold"),
+                                    progress_color=ACENTO, text_color=TEXTO)
+        self.activo.pack(side="left", padx=20, pady=16)
+        if self.menu.get("activo"):
+            self.activo.select()
+        self.encuestas = ctk.CTkSwitch(cabecera, text="Usar encuestas en vez de menú con números", font=fuente(13),
+                                       progress_color=ACENTO, text_color=TEXTO)
+        self.encuestas.pack(side="left", padx=(0, 20), pady=16)
+        if self.menu.get("usar_encuestas", True):
+            self.encuestas.select()
+        ctk.CTkButton(cabecera, text="Guardar", width=110, height=38, corner_radius=19, font=fuente(13, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER, command=self.guardar).pack(side="right", padx=20)
+        self.aviso = ctk.CTkLabel(cabecera, text="", font=fuente(12), text_color=ACENTO)
+        self.aviso.pack(side="right")
+
+        cuerpo = ctk.CTkScrollableFrame(self, fg_color=FONDO, scrollbar_button_color=BORDE)
+        cuerpo.grid(row=1, column=0, sticky="nsew")
+        cuerpo.grid_columnconfigure(0, weight=1)
+
+        ayuda = ("Cuando un cliente escribe por primera vez en el día, el asistente le saluda y le muestra los servicios "
+                 "en un menú numerado (o como encuesta, si lo activa arriba). Según lo que elija, le pide los datos y "
+                 "después pasa la conversación al personal con un resumen.\n"
+                 "En los textos puede usar: {saludo} (Buenos días/tardes/noches), {nombre} (nombre del cliente), "
+                 "{negocio}, {servicio} y {mascota} (nombre de la mascota, en los datos del paciente nuevo). "
+                 "Los datos del paciente nuevo son obligatorios: se piden uno por uno y se valida cada respuesta. "
+                 "Para negrita en WhatsApp use *asteriscos*. "
+                 "El cliente puede escribir \"menu\" para volver a empezar.")
+        ctk.CTkLabel(cuerpo, text=ayuda, font=fuente(12), text_color=TEXTO_SUAVE, wraplength=720, justify="left").grid(
+            row=0, column=0, sticky="w", padx=20, pady=(14, 6))
+
+        tarjeta = self.tarjeta(cuerpo, 1, "Servicios del menú")
+        self.contenedor_servicios = ctk.CTkFrame(tarjeta, fg_color="transparent")
+        self.contenedor_servicios.pack(fill="x", padx=16)
+        for s in self.menu["servicios"]:
+            self.agregar_servicio(s)
+        ctk.CTkButton(tarjeta, text="＋  Añadir servicio", height=34, corner_radius=17, font=fuente(12, "bold"),
+                      fg_color=SELECCION, hover_color="#17504A", text_color=ACENTO,
+                      command=lambda: self.agregar_servicio({})).pack(anchor="w", padx=16, pady=(6, 14))
+
+        tarjeta = self.tarjeta(cuerpo, 2, "Textos de los mensajes")
+        self.campos: dict[str, ctk.CTkTextbox] = {}
+        for clave, etiqueta, alto in self.TEXTOS:
+            ctk.CTkLabel(tarjeta, text=etiqueta, font=fuente(12, "bold"), text_color=TEXTO, anchor="w").pack(
+                fill="x", padx=16, pady=(8, 2))
+            caja = ctk.CTkTextbox(tarjeta, height=alto, corner_radius=12, border_width=0, fg_color=BURBUJA_NEGOCIO,
+                                  text_color=TEXTO, font=fuente(13), wrap="word")
+            caja.pack(fill="x", padx=16)
+            caja.insert("1.0", self.menu.get(clave, ""))
+            self.campos[clave] = caja
+        ctk.CTkFrame(tarjeta, fg_color="transparent", height=10).pack()
+
+        tarjeta = self.tarjeta(cuerpo, 3, "Palabras de urgencia")
+        ctk.CTkLabel(tarjeta, text="Si el primer mensaje contiene alguna de estas palabras, no se muestra el menú: "
+                                   "el chat pasa directo al personal marcado como posible urgencia.",
+                     font=fuente(12), text_color=TEXTO_SUAVE, wraplength=700, justify="left").pack(fill="x", padx=16)
+        self.urgencia = ctk.CTkEntry(tarjeta, height=38, corner_radius=12, border_width=1, border_color=BORDE,
+                                     fg_color=FONDO, font=fuente(13))
+        self.urgencia.pack(fill="x", padx=16, pady=(6, 14))
+        self.urgencia.insert(0, ", ".join(self.menu.get("palabras_urgencia", [])))
+
+        tarjeta = self.tarjeta(cuerpo, 4, "Cierre de conversaciones")
+        ctk.CTkLabel(tarjeta, text="Después de que el personal responde, si el cliente no escribe durante estos minutos, "
+                                   "el asistente le pregunta si da por finalizada la conversación. Si responde que sí, "
+                                   "se despide y la conversación se cierra. Escriba 0 para no preguntar. Las "
+                                   "conversaciones que nadie cierre se cierran solas al empezar un día nuevo.",
+                     font=fuente(12), text_color=TEXTO_SUAVE, wraplength=700, justify="left").pack(fill="x", padx=16)
+        self.minutos = ctk.CTkEntry(tarjeta, width=90, height=38, corner_radius=12, border_width=1, border_color=BORDE,
+                                    fg_color=FONDO, font=fuente(13))
+        self.minutos.pack(anchor="w", padx=16, pady=(6, 14))
+        self.minutos.insert(0, str(self.menu.get("minutos_cierre", 10)))
+
+    @staticmethod
+    def tarjeta(padre, fila: int, titulo: str) -> ctk.CTkFrame:
+        marco = ctk.CTkFrame(padre, fg_color=PANEL, corner_radius=16, border_width=1, border_color=BORDE)
+        marco.grid(row=fila, column=0, sticky="ew", padx=16, pady=8)
+        ctk.CTkLabel(marco, text=titulo, font=fuente(14, "bold"), text_color=ACENTO, anchor="w").pack(
+            fill="x", padx=16, pady=(12, 6))
+        return marco
+
+    def agregar_servicio(self, servicio: dict):
+        nombre, flujo, aviso = servicio.get("nombre", ""), servicio.get("flujo", "cita"), servicio.get("aviso", "")
+        bloque = ctk.CTkFrame(self.contenedor_servicios, fg_color="transparent")
+        bloque.pack(fill="x", pady=(3, 6))
+        fila = ctk.CTkFrame(bloque, fg_color="transparent")
+        fila.pack(fill="x")
+        numero = ctk.CTkLabel(fila, text="", width=26, font=fuente(13, "bold"), text_color=TEXTO_SUAVE)
+        numero.pack(side="left")
+        nombre_campo = ctk.CTkEntry(fila, height=34, corner_radius=10, border_width=1, border_color=BORDE,
+                                    fg_color=FONDO, font=fuente(13), placeholder_text="Nombre del servicio")
+        nombre_campo.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        if nombre:
+            nombre_campo.insert(0, nombre)
+        opcion = ctk.CTkOptionMenu(fila, values=list(FLUJOS.values()), width=230, height=34, corner_radius=10,
+                                   font=fuente(12), fg_color=FONDO, button_color=BORDE, button_hover_color="#3A4A54",
+                                   text_color=TEXTO, dropdown_font=fuente(12))
+        opcion.set(FLUJOS.get(flujo, FLUJOS["cita"]))
+        opcion.pack(side="left")
+        campo_aviso = ctk.CTkEntry(bloque, height=30, corner_radius=10, border_width=1, border_color=BORDE,
+                                   fg_color=PANEL, font=fuente(12),
+                                   placeholder_text="Aviso al elegir este servicio (opcional), p. ej. condiciones o abonos")
+        campo_aviso.pack(fill="x", padx=(26, 48), pady=(3, 0))
+        if aviso:
+            campo_aviso.insert(0, aviso.replace("\n", " ⏎ "))  # ⏎ = salto de línea
+        campo_opciones = ctk.CTkEntry(bloque, height=30, corner_radius=10, border_width=1, border_color=BORDE,
+                                      fg_color=PANEL, font=fuente(12),
+                                      placeholder_text="Segunda lista (opcional), separadas por comas: p. ej. las especialidades")
+        campo_opciones.pack(fill="x", padx=(26, 48), pady=(3, 0))
+        if servicio.get("opciones"):
+            campo_opciones.insert(0, ", ".join(servicio["opciones"]))
+        registro = (nombre_campo, opcion, bloque, campo_aviso, numero, campo_opciones, servicio)
+        ctk.CTkButton(fila, text="⚙ Detalles", width=92, height=34, corner_radius=17, font=fuente(12),
+                      fg_color=SELECCION, hover_color="#17504A", text_color=ACENTO,
+                      command=lambda: DetallesServicio(self, registro)).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(fila, text="✕", width=34, height=34, corner_radius=17, font=fuente(13), fg_color="transparent",
+                      hover_color="#3A1F1F", text_color="#F97066", command=lambda: self.quitar_servicio(registro)).pack(
+            side="left", padx=(6, 0))
+        self.filas.append(registro)
+        self.numerar()
+
+    def quitar_servicio(self, registro):
+        registro[2].destroy()
+        self.filas.remove(registro)
+        self.numerar()
+
+    def numerar(self):
+        for i, registro in enumerate(self.filas, 1):
+            registro[4].configure(text=f"{i}.")
+
+    def guardar(self):
+        flujo_por_texto = {v: k for k, v in FLUJOS.items()}
+        servicios = []
+        for e, o, _, aviso, _, opciones, original in self.filas:
+            if not e.get().strip():
+                continue
+            servicio = {**original, "nombre": e.get().strip(), "flujo": flujo_por_texto[o.get()],
+                        "aviso": aviso.get().strip().replace(" ⏎ ", "\n").replace("⏎", "\n"),
+                        "opciones": [x.strip() for x in opciones.get().split(",") if x.strip()]}
+            if len(servicio["opciones"]) > len(NUMEROS) * 2:
+                messagebox.showwarning("Demasiadas opciones", f"\"{servicio['nombre']}\" tiene demasiadas opciones "
+                                       "en la segunda lista.", parent=self)
+                return
+            servicios.append(servicio)
+        if not servicios:
+            messagebox.showwarning("Faltan servicios", "Añade al menos un servicio al menú.", parent=self)
+            return
+        menu = dict(self.menu)
+        menu["activo"] = bool(self.activo.get())
+        menu["usar_encuestas"] = bool(self.encuestas.get())
+        menu["servicios"] = servicios
+        if menu["usar_encuestas"] and len(servicios) > MAX_OPCIONES_ENCUESTA:
+            messagebox.showinfo("Muchos servicios", f"WhatsApp permite máximo {MAX_OPCIONES_ENCUESTA} opciones por encuesta. "
+                                "Con más servicios, la lista se enviará escrita con números.", parent=self)
+        for clave, caja in self.campos.items():
+            menu[clave] = caja.get("1.0", "end").strip()
+        menu["palabras_urgencia"] = [p.strip() for p in self.urgencia.get().split(",") if p.strip()]
+        if not self.minutos.get().strip().isdigit():
+            messagebox.showwarning("Minutos no válidos", "Escriba los minutos solo con números (0 para no preguntar).",
+                                   parent=self)
+            return
+        menu["minutos_cierre"] = int(self.minutos.get().strip())
+        try:  # comprueba que las {variables} de los textos sean válidas
+            for clave, _, _ in self.TEXTOS:
+                menu[clave].format(saludo="", nombre="", negocio="", servicio="", mascota="", ayuda="", opcion="")
+        except (KeyError, IndexError, ValueError) as e:
+            messagebox.showerror("Texto no válido", f"Hay una {{variable}} que no existe en los textos: {e}\n"
+                                 "Solo se pueden usar {saludo}, {nombre}, {negocio}, {servicio}, {mascota}, {opcion} "
+                                 "y {ayuda}.",
+                                 parent=self)
+            return
+        self.menu = menu
+        self.al_guardar(json.loads(json.dumps(menu)))
+        self.aviso.configure(text="✓ Guardado  " + ("(menú ACTIVO)" if menu["activo"] else "(menú desactivado)"))
+
+
+class DetallesServicio(ctk.CTkToplevel):
+    """Detalles de un servicio: si solo pide la cédula y, por opción de la segunda lista, indicaciones, imagen y pregunta."""
+
+    def __init__(self, editor: "EditorMenu", registro: tuple):
+        super().__init__(editor, fg_color=FONDO)
+        self.servicio = registro[6]  # se modifica en el sitio; se guarda al pulsar Guardar en el editor del menú
+        nombre = registro[0].get().strip() or "Servicio"
+        self.opciones = [x.strip() for x in registro[5].get().split(",") if x.strip()]
+        self.title(f"Detalles · {nombre}")
+        self.geometry("720x680")
+        self.transient(editor)
+        self.after(100, self.lift)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        cuerpo = ctk.CTkScrollableFrame(self, fg_color=FONDO, scrollbar_button_color=BORDE)
+        cuerpo.grid(row=0, column=0, sticky="nsew")
+        estilo = dict(height=36, corner_radius=10, border_width=1, border_color=BORDE, fg_color=PANEL, font=fuente(13))
+
+        def titulo(texto: str, ayuda: str = ""):
+            ctk.CTkLabel(cuerpo, text=texto, font=fuente(14, "bold"), text_color=TEXTO, anchor="w").pack(
+                fill="x", padx=20, pady=(16, 2))
+            if ayuda:
+                ctk.CTkLabel(cuerpo, text=ayuda, font=fuente(12), text_color=TEXTO_SUAVE, anchor="w", justify="left",
+                             wraplength=640).pack(fill="x", padx=20)
+
+        titulo("Paciente")
+        self.solo_cedula = ctk.BooleanVar(value=bool(self.servicio.get("solo_cedula")))
+        ctk.CTkCheckBox(cuerpo, text="Ya es paciente: pedir solo la cédula del propietario y el nombre de la mascota\n"
+                                     "(no preguntar si tiene historia clínica; p. ej. Revisión de consulta)",
+                        variable=self.solo_cedula, font=fuente(12), text_color=TEXTO, fg_color=RELLENO,
+                        hover_color=RELLENO_HOVER, border_color=ACENTO).pack(fill="x", padx=20, pady=(6, 0))
+        self.control = ctk.BooleanVar(value=bool(self.servicio.get("preguntar_control")))
+        ctk.CTkCheckBox(cuerpo, text="Después de la opción, preguntar si es primera vez o revisión de control\n"
+                                     "(revisión de control: solo cédula y nombre de la mascota; p. ej. especialistas)",
+                        variable=self.control, font=fuente(12), text_color=TEXTO, fg_color=RELLENO,
+                        hover_color=RELLENO_HOVER, border_color=ACENTO).pack(fill="x", padx=20, pady=(8, 0))
+
+        titulo("Preguntas propias",
+               "Solo para servicios con la acción \"Hacer preguntas propias\" (p. ej. Resultados de exámenes). "
+               "Una por línea: pregunta | nombre del dato en el resumen.")
+        self.propias = ctk.CTkTextbox(cuerpo, height=90, corner_radius=10, border_width=1, border_color=BORDE,
+                                      fg_color=PANEL, text_color=TEXTO, font=fuente(13), wrap="none")
+        self.propias.pack(fill="x", padx=20, pady=(6, 0))
+        self.propias.insert("1.0", "\n".join(f"{p['pregunta']} | {p.get('etiqueta', '')}".replace("\n", " ⏎ ")
+                                             for p in self.servicio.get("preguntas", [])))
+
+        titulo("Segunda lista", "Pregunta que se hace al cliente y nombre del dato en el resumen para el personal.")
+        self.pregunta = ctk.CTkEntry(cuerpo, placeholder_text=f"¿Qué opción de {nombre} necesita?", **estilo)
+        self.pregunta.pack(fill="x", padx=20, pady=(6, 4))
+        self.pregunta.insert(0, self.servicio.get("pregunta_opciones", ""))
+        self.etiqueta = ctk.CTkEntry(cuerpo, placeholder_text="Nombre del dato, p. ej. Especialidad", **estilo)
+        self.etiqueta.pack(fill="x", padx=20)
+        self.etiqueta.insert(0, self.servicio.get("etiqueta_opciones", ""))
+
+        titulo("Qué se envía según la opción elegida",
+               "Indicaciones (texto) y una imagen opcional, p. ej. el esquema de vacunación o los requisitos del viaje.")
+        if not self.opciones:
+            ctk.CTkLabel(cuerpo, text="Este servicio no tiene segunda lista. Escríbala en el campo \"Segunda lista\" "
+                                      "del menú (separada por comas) y vuelva a abrir esta ventana.",
+                         font=fuente(12), text_color="#FDB022", wraplength=640, justify="left").pack(fill="x", padx=20, pady=6)
+        detalles = self.servicio.get("detalles", {})
+        self.campos: dict[str, tuple[ctk.CTkTextbox, ctk.CTkEntry, ctk.CTkEntry, dict]] = {}
+        for opcion in self.opciones:
+            datos = dict(detalles.get(opcion, {}))
+            tarjeta = ctk.CTkFrame(cuerpo, fg_color=PANEL, corner_radius=14, border_width=1, border_color=BORDE)
+            tarjeta.pack(fill="x", padx=20, pady=6)
+            ctk.CTkLabel(tarjeta, text=opcion, font=fuente(13, "bold"), text_color=ACENTO, anchor="w").pack(
+                fill="x", padx=14, pady=(10, 4))
+            caja = ctk.CTkTextbox(tarjeta, height=70, corner_radius=10, border_width=1, border_color=BORDE,
+                                  fg_color=FONDO, text_color=TEXTO, font=fuente(13), wrap="word")
+            caja.pack(fill="x", padx=14)
+            caja.insert("1.0", datos.get("indicaciones", ""))
+            pregunta = ctk.CTkEntry(tarjeta, placeholder_text="Pregunta solo para esta opción (opcional), "
+                                    "p. ej. ¿Cuál examen necesita?", **estilo)
+            pregunta.pack(fill="x", padx=14, pady=(6, 0))
+            pregunta.insert(0, datos.get("pregunta", ""))
+            etiqueta_pregunta = ctk.CTkEntry(tarjeta, placeholder_text="Nombre de esa respuesta, p. ej. Examen solicitado",
+                                             **estilo)
+            etiqueta_pregunta.pack(fill="x", padx=14, pady=(6, 0))
+            etiqueta_pregunta.insert(0, datos.get("etiqueta", ""))
+            fila = ctk.CTkFrame(tarjeta, fg_color="transparent")
+            fila.pack(fill="x", padx=14, pady=(6, 10))
+            etiqueta_imagen = ctk.CTkLabel(fila, text="", font=fuente(12), text_color=TEXTO_SUAVE, anchor="w")
+            etiqueta_imagen.pack(side="left", fill="x", expand=True)
+            ctk.CTkButton(fila, text="Quitar", width=70, height=30, corner_radius=15, font=fuente(12),
+                          fg_color="transparent", hover_color="#3A1F1F", text_color="#F97066", border_width=1,
+                          border_color="#7A2E2A",
+                          command=lambda d=datos, e=etiqueta_imagen: self.quitar_imagen(d, e)).pack(side="right")
+            ctk.CTkButton(fila, text="🖼️ Elegir imagen…", width=140, height=30, corner_radius=15, font=fuente(12, "bold"),
+                          fg_color=SELECCION, hover_color="#17504A", text_color=ACENTO,
+                          command=lambda d=datos, e=etiqueta_imagen: self.elegir_imagen(d, e)).pack(side="right", padx=6)
+            self.mostrar_imagen(datos, etiqueta_imagen)
+            self.campos[opcion] = (caja, pregunta, etiqueta_pregunta, datos)
+
+        titulo("Pregunta adicional (opcional)",
+               "Se hace después de elegir la opción, p. ej. \"¿Qué día tiene programado el viaje?\". "
+               "La respuesta aparece en el resumen con el nombre que indique.")
+        self.adicional = ctk.CTkTextbox(cuerpo, height=56, corner_radius=10, border_width=1, border_color=BORDE,
+                                        fg_color=PANEL, text_color=TEXTO, font=fuente(13), wrap="word")
+        self.adicional.pack(fill="x", padx=20, pady=(6, 4))
+        self.adicional.insert("1.0", self.servicio.get("pregunta_adicional", ""))
+        self.etiqueta_adicional = ctk.CTkEntry(cuerpo, placeholder_text="Nombre del dato, p. ej. Fecha de viaje", **estilo)
+        self.etiqueta_adicional.pack(fill="x", padx=20, pady=(0, 16))
+        self.etiqueta_adicional.insert(0, self.servicio.get("etiqueta_adicional", ""))
+
+        pie = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0)
+        pie.grid(row=1, column=0, sticky="ew")
+        ctk.CTkLabel(pie, text="Después pulse Guardar en la ventana del menú.", font=fuente(12),
+                     text_color=TEXTO_SUAVE).pack(side="left", padx=20, pady=12)
+        ctk.CTkButton(pie, text="Aplicar", width=110, height=36, corner_radius=18, font=fuente(13, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER, command=self.aplicar).pack(side="right", padx=20)
+
+    @staticmethod
+    def mostrar_imagen(datos: dict, etiqueta: ctk.CTkLabel):
+        ruta = datos.get("imagen", "")
+        if not ruta:
+            etiqueta.configure(text="Sin imagen", text_color=TEXTO_SUAVE)
+        elif Imagen(ruta).archivo.exists():
+            etiqueta.configure(text=f"🖼️ {Path(ruta).name}", text_color=TEXTO)
+        else:
+            etiqueta.configure(text=f"⚠️ Falta el archivo {Path(ruta).name}", text_color="#FDB022")
+
+    def elegir_imagen(self, datos: dict, etiqueta: ctk.CTkLabel):
+        origen = filedialog.askopenfilename(parent=self, title="Elegir imagen",
+                                            filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp"), ("Todos", "*.*")])
+        if not origen:
+            return
+        destino = CARPETA / "imagenes" / Path(origen).name
+        destino.parent.mkdir(exist_ok=True)
+        if Path(origen).resolve() != destino.resolve():
+            shutil.copyfile(origen, destino)  # copia dentro del asistente, por si se mueve o borra el original
+        datos["imagen"] = f"imagenes/{destino.name}"
+        self.mostrar_imagen(datos, etiqueta)
+
+    def quitar_imagen(self, datos: dict, etiqueta: ctk.CTkLabel):
+        datos.pop("imagen", None)
+        self.mostrar_imagen(datos, etiqueta)
+
+    def aplicar(self):
+        self.servicio["pregunta_opciones"] = self.pregunta.get().strip()
+        self.servicio["etiqueta_opciones"] = self.etiqueta.get().strip()
+        detalles = {}
+        for opcion, (caja, pregunta, etiqueta, datos) in self.campos.items():
+            datos["indicaciones"] = caja.get("1.0", "end").strip()
+            datos["pregunta"] = pregunta.get().strip()
+            datos["etiqueta"] = etiqueta.get().strip()
+            detalles[opcion] = {k: v for k, v in datos.items() if v}
+        self.servicio["solo_cedula"] = bool(self.solo_cedula.get())
+        self.servicio["preguntar_control"] = bool(self.control.get())
+        preguntas = []
+        for linea in self.propias.get("1.0", "end").splitlines():
+            pregunta, _, etiqueta = linea.partition("|")
+            if pregunta.strip():
+                preguntas.append({"pregunta": pregunta.strip().replace(" ⏎ ", "\n").replace("⏎", "\n"),
+                                  "etiqueta": etiqueta.strip() or pregunta.strip()[:30]})
+        self.servicio["preguntas"] = preguntas
+        self.servicio["detalles"] = detalles
+        self.servicio["pregunta_adicional"] = self.adicional.get("1.0", "end").strip()
+        self.servicio["etiqueta_adicional"] = self.etiqueta_adicional.get().strip()
+        self.destroy()
+
+
+def una_sola_instancia() -> bool:
+    """Evita abrir dos copias a la vez: ambas usarían la misma sesión de WhatsApp."""
+    import socket
+
+    global _candado
+    _candado = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _candado.bind(("127.0.0.1", 47613))
+        return True
+    except OSError:
+        return False
+
+
+def main():
+    raiz = ctk.CTk()
+    if not una_sola_instancia():
+        raiz.withdraw()
+        messagebox.showinfo("Asistente WhatsApp", "El asistente ya está abierto.")
+        return
+    if not GEMINI_API_KEY:
+        raiz.withdraw()
+        messagebox.showerror(
+            "Falta la clave de Gemini",
+            "No se encontró GEMINI_API_KEY.\n\n1. Crea una clave gratuita en https://aistudio.google.com/apikey\n"
+            "2. Copia el archivo .env.example como .env y pega la clave.",
+        )
+        return
+    app = App(raiz)
+    raiz.mainloop()
+    # neonize deja su conexión en un hilo que no termina solo: sin esto el proceso queda vivo en segundo
+    # plano y al abrir de nuevo el asistente diría que "ya está abierto".
+    app.guardar_chats_ahora()  # por si quedó un guardado pendiente
+    app.puente.detener()
+    logging.shutdown()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

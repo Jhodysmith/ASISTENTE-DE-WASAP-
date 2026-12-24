@@ -87,7 +87,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -338,6 +338,8 @@ MENU_INICIAL = {
     "usar_encuestas": False,
     "saludo": "{saludo}, {nombre} 😊\n\nMuchas gracias por comunicarse con *{negocio}*. Es un gusto saludarle; "
               "estamos aquí para cuidar de su mascota y ayudarle en todo lo que necesite. 🐾",
+    "aviso_agenda_llena": "📅 Le informamos que por hoy *ya no tenemos agenda disponible*. Con mucho gusto podemos "
+                          "agendarle una cita para *otro día*. 😊",
     "encuesta_servicio": "Para atenderle mejor, cuéntenos por favor: ¿en qué podemos ayudarle hoy?",
     "servicios": [
         {"nombre": "Consulta general", "flujo": "cita"},
@@ -726,6 +728,10 @@ class Recepcion:
         self.guardar()
         return Resultado(mensajes=antes + [Encuesta(titulo, opciones, atras).como_texto()])
 
+    def agenda_llena(self) -> bool:
+        """El botón "Agenda de hoy llena" vale solo para el día en que se activó."""
+        return self.menu.get("agenda_llena") == datetime.now().date().isoformat()
+
     def preguntar_servicio(self, e: dict, antes: list[str] | None = None) -> Resultado:
         nombres = [s["nombre"] for s in self.menu["servicios"]]
         return self.preguntar(e, self.texto("encuesta_servicio"), nombres, antes)
@@ -803,7 +809,10 @@ class Recepcion:
                 self.guardar()
                 return Resultado(atender=True, urgente=True, resumen="⚠️ Posible URGENCIA: atender de inmediato")
             e = self.estado[clave] = {"fecha": hoy, "paso": "servicio", "datos": {}, "intentos": 0}
-            return self.preguntar_servicio(e, [self.texto("saludo")])
+            antes = [self.texto("saludo")]
+            if self.agenda_llena():
+                antes.append(self.texto("aviso_agenda_llena"))
+            return self.preguntar_servicio(e, antes)
 
         paso, datos = e["paso"], e["datos"]
         corto = len(t) <= 40 and "?" not in t
@@ -1560,7 +1569,16 @@ class App:
         self.auto_general = ctk.CTkSwitch(pie, text="Respuestas automáticas", command=self.cambiar_automatico_general,
                                           font=fuente(13, "bold"), progress_color=ACENTO, text_color=LATERAL_TEXTO,
                                           fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
-        self.auto_general.pack(fill="x", pady=(0, 10))
+        # Botón grande y llamativo que aparece solo cuando hay una versión nueva.
+        self.boton_actualizar = ctk.CTkButton(pie, text="", height=44, corner_radius=12, font=fuente(14, "bold"),
+                                              fg_color="#F79009", hover_color="#DC6803", text_color="white",
+                                              border_width=2, border_color="#FEC84B")
+        self._version_nueva: tuple[str, str] | None = None
+        self.auto_general.pack(fill="x", pady=(0, 8))
+        self.agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
+                                    font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
+                                    fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
+        self.agenda.pack(fill="x", pady=(0, 10))
         estilo_nav = dict(height=38, corner_radius=10, font=fuente(13), fg_color=LATERAL_TARJETA,
                           hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w")
         ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav).pack(fill="x", pady=(0, 6))
@@ -1758,9 +1776,9 @@ class App:
                              "(abajo a la izquierda).")
 
     def revisar_actualizacion(self, avisar: bool = False):
-        """Pregunta en segundo plano si hay una versión nueva (al abrir y cada 6 horas)."""
+        """Pregunta en segundo plano si hay una versión nueva (al abrir y cada 2 horas)."""
         if not avisar:
-            self.raiz.after(6 * 3600 * 1000, self.revisar_actualizacion)
+            self.raiz.after(2 * 3600 * 1000, self.revisar_actualizacion)
 
         def trabajo():
             try:
@@ -1774,8 +1792,13 @@ class App:
         nueva, avisar, error = datos
         if nueva:
             version, enlace = nueva
-            self.info_version.configure(text=f"⬆ Hay una versión nueva ({version}): instalar", text_color=LATERAL_ACENTO)
-            self.info_version.bind("<Button-1>", lambda _e: self.instalar_actualizacion(version, enlace))
+            self.info_version.configure(text=f"Versión {VERSION} · hay una nueva: {version}", text_color="#FEC84B")
+            self.boton_actualizar.configure(text=f"⬆   Actualizar a la versión {version}",
+                                            command=lambda: self.instalar_actualizacion(version, enlace))
+            if self._version_nueva is None:
+                self.boton_actualizar.pack(fill="x", pady=(0, 12), before=self.auto_general)
+                self._parpadear_actualizacion()
+            self._version_nueva = nueva
             if avisar:
                 self.instalar_actualizacion(version, enlace)
         elif avisar:
@@ -1786,6 +1809,11 @@ class App:
             else:
                 messagebox.showinfo("Actualizaciones", f"Ya tiene la versión más reciente ({VERSION}).")
 
+    def _parpadear_actualizacion(self, encendido: bool = True):
+        """Cambia suavemente el borde del botón de actualizar para que se note."""
+        self.boton_actualizar.configure(border_color="#FFFFFF" if encendido else "#FEC84B")
+        self.raiz.after(900, self._parpadear_actualizacion, not encendido)
+
     def instalar_actualizacion(self, version: str, enlace: str):
         if not messagebox.askyesno("Actualización disponible",
                                    f"Hay una versión nueva del asistente ({version}).\n\nSe descargará e instalará; el "
@@ -1793,6 +1821,7 @@ class App:
                                    "clave y WhatsApp vinculado.\n\n¿Actualizar ahora?"):
             return
         self.info_version.configure(text="⬇ Descargando la actualización…")
+        self.boton_actualizar.configure(text="⬇   Descargando la actualización…", state="disabled")
 
         def trabajo():
             import tempfile
@@ -1813,6 +1842,7 @@ class App:
         ruta, error = datos
         if error:
             self.info_version.configure(text=f"Versión {VERSION} · Buscar actualizaciones")
+            self.boton_actualizar.configure(state="normal", text="⬆   Reintentar la actualización")
             messagebox.showerror("Actualización", f"No se pudo descargar la actualización:\n{error[:200]}")
             return
         # El instalador cierra el asistente, se instala sin preguntar nada y lo vuelve a abrir.
@@ -2067,6 +2097,7 @@ class App:
     def revisar_conversaciones(self):
         """Cada minuto: cierra las conversaciones de días anteriores y pregunta si finaliza a quien ya fue atendido."""
         hoy = datetime.now().date().isoformat()
+        self.actualizar_info_menu()  # p. ej. "Agenda de hoy llena" se apaga al empezar otro día
         viejas = [c for c in self.orden if self.chats[c].fecha != hoy]
         for clave in viejas:
             self.cerrar_chat(clave)
@@ -2145,6 +2176,15 @@ class App:
         self._guardar_transparencia = self.raiz.after(
             600, lambda: guardar_en_env("TRANSPARENCIA", str(int(self.transparencia.get()))))
 
+    def cambiar_agenda_llena(self):
+        """Mientras esté activo (y solo por hoy), el saludo avisa que no hay agenda y ofrece otro día."""
+        self.recepcion.menu["agenda_llena"] = datetime.now().date().isoformat() if self.agenda.get() else ""
+        guardar_menu(self.recepcion.menu)
+        self.actualizar_info_menu()
+        if self.agenda.get():
+            self.aviso.configure(text="📅 Agenda llena: a los clientes nuevos de hoy se les avisa y se les ofrece otro "
+                                 "día. Se desactiva solo mañana.", text_color="#FEC84B")
+
     def cambiar_automatico_general(self):
         self.recepcion.menu["activo"] = bool(self.auto_general.get())
         guardar_menu(self.recepcion.menu)
@@ -2215,6 +2255,11 @@ class App:
         if bool(self.auto_general.get()) != bool(self.recepcion.menu.get("activo")):
             # p. ej. si se cambió desde la ventana del menú
             self.auto_general.select() if self.recepcion.menu.get("activo") else self.auto_general.deselect()
+        llena = self.recepcion.agenda_llena()
+        if bool(self.agenda.get()) != llena:  # al empezar un nuevo día se apaga solo
+            self.agenda.select() if llena else self.agenda.deselect()
+        self.agenda.configure(text="📅 Agenda de hoy LLENA" if llena else "📅 Agenda de hoy llena",
+                              text_color="#FEC84B" if llena else LATERAL_TEXTO)
         if self.recepcion.menu.get("activo"):
             n = self.recepcion.en_menu_hoy()
             self.info_menu.configure(text=f"●  Menú activo · {n} cliente(s) en el menú ahora", text_color=LATERAL_ACENTO)
@@ -2959,6 +3004,7 @@ class EditorMenu(ctk.CTkToplevel):
 
     TEXTOS = [
         ("saludo", "Saludo (primer mensaje del día)", 70),
+        ("aviso_agenda_llena", "Aviso con \"Agenda de hoy llena\" activado (va después del saludo)", 50),
         ("encuesta_servicio", "Pregunta de la lista de servicios", 50),
         ("intro_historia", "Mensaje al elegir un servicio con cita", 50),
         ("encuesta_historia", "Pregunta: ¿ya tiene historia clínica? (opciones: Sí / No)", 50),

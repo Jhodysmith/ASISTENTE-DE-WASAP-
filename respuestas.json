@@ -102,9 +102,14 @@
       "donde estan ubicados",
       "donde queda",
       "en que parte",
-      "la direccion"
+      "la direccion",
+      "ubicación",
+      "mapa",
+      "waze",
+      "google maps",
+      "como llegar"
     ],
-    "respuesta": "Buenos días. Muchas gracias por escribirnos. Nos encontramos en: calle 62#66-06 villas de comfenalco diagonal al colegio mano amiga. Con gusto le esperamos.",
+    "respuesta": "Buenos días. Muchas gracias por escribirnos. 📍 Nos encontramos en la *calle 62 #66-06, Villas de Comfenalco*, diagonal al colegio Mano Amiga.\n\nPara llegar sin perderse, abra la ruta aquí:\n\n🚗 *Waze:* https://ul.waze.com/ul?place=ChIJPc51xrMvRI4RYx84qnEEW4s&ll=6.34481720%2C-75.56952510&navigate=yes\n\n🗺️ *Google Maps:* https://www.google.com/maps/search/?api=1&query=6.3448172%2C-75.5695251&query_place_id=ChIJPc51xrMvRI4RYx84qnEEW4s\n\nCon gusto le esperamos. 🐾",
     "automatica": true
   },
   {

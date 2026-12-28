@@ -1,4 +1,4 @@
-﻿"""Asistente gratuito para responder mensajes de WhatsApp de forma formal y educada.
+"""Asistente gratuito para responder mensajes de WhatsApp de forma formal y educada.
 
 - Se vincula a tu WhatsApp escaneando un código QR (como WhatsApp Web).
 - Cuando llega un mensaje, Google Gemini (capa gratuita) redacta una respuesta.
@@ -37,7 +37,8 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 import qrcode
-from PIL import Image
+from PIL import Image, ImageTk
+import tkinter.font as tkfont
 
 from google import genai
 from google.genai import errors, types
@@ -87,7 +88,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -1582,8 +1583,8 @@ class App:
         self.boton_solicitudes = ctk.CTkButton(pie, text="", height=40, corner_radius=12, font=fuente(13, "bold"),
                                                fg_color="#9333EA", hover_color="#7E22CE", text_color="white",
                                                command=self.traer_solicitudes)
-        self.burbujas_aviso: list[Burbuja] = []
-        self.solicitudes_espera: list[tuple] = []  # solicitudes que esperan lugar en pantalla
+        self.burbuja_actual: Burbuja | None = None  # se muestra una sola solicitud a la vez
+        self.solicitudes_espera: list[dict] = []  # las demás, en orden de llegada
         self.auto_general.pack(fill="x", pady=(0, 8))
         self.agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
@@ -2207,63 +2208,66 @@ class App:
         self._guardar_transparencia = self.raiz.after(
             600, lambda: guardar_en_env("TRANSPARENCIA", str(int(self.transparencia.get()))))
 
-    # ---- burbujas de aviso de solicitudes
+    # ---- burbujas de aviso de solicitudes (una a la vez, en orden de llegada)
 
     def notificar_solicitud(self, clave: str, chat: "Chat", datos: dict, urgente: bool):
-        """Cuando un cliente termina de dar sus datos aparece una burbuja de color encima de todo."""
-        vieja = next((b for b in self.burbujas_aviso if b.clave == clave), None)
-        if vieja is not None:  # una sola burbuja por cliente: la nueva reemplaza a la anterior
-            self.burbujas_aviso.remove(vieja)
-            vieja.destroy()
-        self.solicitudes_espera = [x for x in self.solicitudes_espera if x[0] != clave]
-        if len(self.burbujas_aviso) >= MAX_BURBUJAS:  # las demás esperan su turno (urgencias primero)
-            (self.solicitudes_espera.insert(0, (clave, chat.nombre, datos, urgente)) if urgente
-             else self.solicitudes_espera.append((clave, chat.nombre, datos, urgente)))
+        """Cuando un cliente termina de dar sus datos, su solicitud entra a la fila. Se muestra una sola burbuja a
+        la vez: la de quien pidió primero; al agendarla (o cerrarla) aparece la siguiente."""
+        self.solicitudes_espera = [x for x in self.solicitudes_espera if x["clave"] != clave]
+        solicitud = {"clave": clave, "nombre": chat.nombre, "datos": datos, "urgente": urgente,
+                     "momento": time.time()}
+        actual = self.burbuja_actual
+        if actual is not None and actual.winfo_exists() and actual.clave == clave:
+            actual.destroy()  # el mismo cliente volvió a pedir: se actualiza su burbuja
+            self.burbuja_actual = None
+            self.solicitudes_espera.insert(0, solicitud)
+        elif urgente:  # una urgencia pasa delante de las citas (detrás de otras urgencias)
+            posicion = sum(1 for x in self.solicitudes_espera if x["urgente"])
+            self.solicitudes_espera.insert(posicion, solicitud)
+        else:
+            self.solicitudes_espera.append(solicitud)
+        if self.burbuja_actual is None or not self.burbuja_actual.winfo_exists():
+            self.siguiente_solicitud()
+        else:
             self.actualizar_solicitudes()
-            return
-        burbuja = Burbuja(self, clave, chat.nombre, datos, urgente)
-        self.burbujas_aviso.append(burbuja)
-        self.acomodar_burbujas()
+
+    def siguiente_solicitud(self):
+        """Muestra la burbuja de la siguiente solicitud de la fila (si la hay)."""
+        self.burbuja_actual = None
+        while self.solicitudes_espera:
+            solicitud = self.solicitudes_espera.pop(0)
+            if solicitud["clave"] in self.chats:  # si la conversación ya se finalizó, se salta
+                self.burbuja_actual = Burbuja(self, solicitud, len(self.solicitudes_espera))
+                self.acomodar_burbuja()
+                break
         self.actualizar_solicitudes()
 
-    def acomodar_burbujas(self):
-        """Apila las burbujas en la esquina inferior derecha de la pantalla (si no caben, en otra columna)."""
-        self.raiz.update_idletasks()
-        ancho_pantalla, alto_pantalla = self.raiz.winfo_screenwidth(), self.raiz.winfo_screenheight()
-        x, y = ancho_pantalla - Burbuja.ANCHO - 16, alto_pantalla - 60
-        for b in self.burbujas_aviso:
-            if getattr(b, "movida", False):
-                continue  # el personal la puso en otro lugar
-            alto = b.winfo_reqheight()
-            if y - alto < 10:
-                x, y = x - Burbuja.ANCHO - 12, alto_pantalla - 60
-            y -= alto
-            b.geometry(f"{Burbuja.ANCHO}x{alto}+{max(0, x)}+{max(0, y)}")
-            y -= 10
-
-    def quitar_burbuja(self, burbuja: "Burbuja"):
-        if burbuja in self.burbujas_aviso:
-            self.burbujas_aviso.remove(burbuja)
-        while self.solicitudes_espera and len(self.burbujas_aviso) < MAX_BURBUJAS:
-            clave, nombre, datos, urgente = self.solicitudes_espera.pop(0)
-            if clave in self.chats:
-                self.burbujas_aviso.append(Burbuja(self, clave, nombre, datos, urgente))
-        self.raiz.after(50, self.acomodar_burbujas)
-        self.raiz.after(60, self.actualizar_solicitudes)
+    def acomodar_burbuja(self):
+        """Pone la burbuja en la esquina inferior derecha de la pantalla."""
+        b = self.burbuja_actual
+        if b is None:
+            return
+        b.update_idletasks()
+        x = self.raiz.winfo_screenwidth() - b.winfo_width() - 8
+        y = self.raiz.winfo_screenheight() - b.winfo_height() - 48
+        b.geometry(f"+{max(0, x)}+{max(0, y)}")
 
     def actualizar_solicitudes(self):
-        n = len(self.burbujas_aviso) + len(self.solicitudes_espera)
-        atras = sum(1 for b in self.burbujas_aviso if not b.al_frente)
+        actual = self.burbuja_actual if self.burbuja_actual is not None and self.burbuja_actual.winfo_exists() else None
+        n = len(self.solicitudes_espera) + (actual is not None)
         if n:
-            self.boton_solicitudes.configure(text=f"🔔   Solicitudes por agendar ({n})" + (" · ver" if atras else ""))
+            atras = actual is not None and not actual.al_frente
+            self.boton_solicitudes.configure(text=f"🔔   Solicitudes por agendar ({n})" + ("  · ver" if atras else ""))
             if not self.boton_solicitudes.winfo_ismapped():
                 self.boton_solicitudes.pack(fill="x", pady=(0, 10), before=self.auto_general)
         else:
             self.boton_solicitudes.pack_forget()
 
     def traer_solicitudes(self):
-        for b in self.burbujas_aviso:
-            b.traer_al_frente()
+        if self.burbuja_actual is not None and self.burbuja_actual.winfo_exists():
+            self.burbuja_actual.traer_al_frente()
+        else:
+            self.siguiente_solicitud()
         self.actualizar_solicitudes()
 
     def confirmar_cita(self, clave: str, servicio: str, datos: dict, fecha: str, hora: str) -> bool:
@@ -3129,8 +3133,7 @@ COLORES_SERVICIO = [
     ("historia", "#0891B2", "📋"),
     ("producto", "#65A30D", "🛍️"),
 ]
-COLOR_OTRO = ("#52525B", "💬")
-MAX_BURBUJAS = 6  # burbujas a la vez en pantalla; las demás esperan su turno
+COLOR_OTRO = ("#667085", "💬")
 CLAVES_OCULTAS = ("aviso", "⚠", "servicio")  # datos internos que no van en la burbuja
 
 
@@ -3146,82 +3149,145 @@ def color_servicio(servicio: str, menu: dict | None = None) -> tuple[str, str]:
 
 
 class Burbuja(ctk.CTkToplevel):
-    """Aviso flotante con los datos de una solicitud. Queda siempre encima de las demás aplicaciones hasta que el
-    personal la agende, la eche para atrás o la cierre."""
+    """Aviso flotante de una solicitud (una a la vez, en orden de llegada). Queda encima de todas las
+    aplicaciones hasta que el personal la agende, la cierre o la eche para atrás."""
 
-    ANCHO = 380
+    ANCHO = 660
+    MARGEN = 22  # espacio del resplandor alrededor del panel
+    FONDO = "#0A1222"  # interior del panel (los controles usan el mismo color para fundirse)
+    CLAVE = "#010203"  # color que Windows vuelve transparente (esquinas fuera del panel)
+    X_TEXTO = 238
 
-    def __init__(self, app: "App", clave: str, nombre: str, datos: dict, urgente: bool):
+    def __init__(self, app: "App", solicitud: dict, en_espera: int):
         super().__init__(app.raiz)
-        self.app, self.clave, self.datos = app, clave, datos
-        self.servicio = "Urgencia" if urgente else datos.get("servicio", "Solicitud")
-        color, emoji = color_servicio(self.servicio, app.recepcion.menu)
+        self.app, self.solicitud = app, solicitud
+        self.clave, self.datos = solicitud["clave"], solicitud["datos"]
+        self.servicio = "Urgencia" if solicitud["urgente"] else self.datos.get("servicio", "Solicitud")
+        self.color, emoji = color_servicio(self.servicio, app.recepcion.menu)
+        self.claro = mezclar(self.color, "#FFFFFF", 0.45)
+        self.al_frente, self.movida = True, False
         self.overrideredirect(True)
         self.attributes("-topmost", True)
-        self.configure(fg_color="#101418")
-        marco = ctk.CTkFrame(self, fg_color="#101418", corner_radius=16, border_width=3, border_color=color)
-        marco.pack(fill="both", expand=True)
+        self.configure(fg_color=self.CLAVE)
+        if not os.environ.get("BURBUJA_SIN_TRANSPARENCIA"):  # (las pruebas la desactivan)
+            try:
+                self.attributes("-transparentcolor", self.CLAVE)
+            except tk.TclError:
+                pass
 
-        # Letrero grande con el tipo de servicio (también sirve para arrastrar la burbuja).
-        letrero = ctk.CTkFrame(marco, fg_color=color, corner_radius=12)
-        letrero.pack(fill="x", padx=6, pady=(6, 0))
-        especialidad = datos.get("Especialidad") or datos.get("especialidad")
-        titulo = self.servicio.upper() + (f"\n{especialidad.upper()}" if especialidad else "")
-        cartel = ctk.CTkLabel(letrero, text=f"{emoji}  {titulo}".strip(), font=fuente(21, "bold"), text_color="white",
-                              justify="left", anchor="w", wraplength=self.ANCHO - 70)
-        cartel.pack(side="left", fill="x", expand=True, padx=14, pady=10)
-        cerrar = ctk.CTkButton(letrero, text="✕", width=30, height=30, corner_radius=15, fg_color="transparent",
-                               hover_color="#00000040", text_color="white", font=fuente(15, "bold"),
-                               command=self.cerrar)
-        cerrar.pack(side="right", padx=(0, 8))
-        for w in (letrero, cartel):
-            w.bind("<ButtonPress-1>", self._tomar)
-            w.bind("<B1-Motion>", self._arrastrar)
+        # Todo se diseña en unidades "lógicas"; el lienzo trabaja en píxeles reales (con el zoom de Windows, p. ej.
+        # 125 %), y los controles de CustomTkinter se escalan solos.
+        esc = self._get_window_scaling()  # (en una ventana, igual al de sus controles)
+        self.esc = esc
 
-        cuerpo = ctk.CTkFrame(marco, fg_color="transparent")
-        cuerpo.pack(fill="x", padx=16, pady=(10, 4))
-        ctk.CTkLabel(cuerpo, text=f"👤 {nombre}", font=fuente(15, "bold"), text_color="white", anchor="w"
-                     ).pack(fill="x")
-        hora = datetime.now().strftime("%H:%M")
-        ctk.CTkLabel(cuerpo, text=f"Recibida a las {hora}", font=fuente(11), text_color="#98A2B3", anchor="w"
-                     ).pack(fill="x", pady=(0, 6))
-        for k, v in datos.items():
-            if any(o in k.lower() for o in CLAVES_OCULTAS) or k == "Especialidad" or not str(v).strip():
-                continue
-            fila = ctk.CTkFrame(cuerpo, fg_color="transparent")
-            fila.pack(fill="x", pady=1)
-            ctk.CTkLabel(fila, text=f"{k.capitalize()}:", font=fuente(12, "bold"), text_color="#D0D5DD", width=110,
-                         anchor="nw", justify="left").pack(side="left", anchor="n")
-            ctk.CTkLabel(fila, text=str(v), font=fuente(12), text_color="white", anchor="w", justify="left",
-                         wraplength=self.ANCHO - 160).pack(side="left", fill="x", expand=True)
+        def px(v: float) -> int:
+            return round(v * esc)
 
-        # Agendar: el personal escribe la fecha y la hora y se le confirma al cliente por WhatsApp.
-        agenda = ctk.CTkFrame(marco, fg_color="#1D2939", corner_radius=12)
-        agenda.pack(fill="x", padx=10, pady=(8, 6))
-        ctk.CTkLabel(agenda, text="Agendar cita", font=fuente(12, "bold"), text_color="#D0D5DD").grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        self.fecha = ctk.CTkEntry(agenda, placeholder_text="Fecha (ej. hoy, mañana, 30/12)", height=34)
-        self.fecha.grid(row=1, column=0, sticky="ew", padx=(10, 4), pady=(0, 6))
+        M, W, X = self.MARGEN, self.ANCHO, self.X_TEXTO
+        ancho_texto = W - M - 40 - X
+        especialidad = self.datos.get("Especialidad") or self.datos.get("especialidad")
+        titulo = especialidad.upper() if especialidad else self.servicio.upper()
+        subtitulo = ("Cita con especialista" if especialidad else
+                     "Atender de inmediato" if solicitud["urgente"] else "Solicitud de servicio")
+        filas = [(k, str(v)) for k, v in self.datos.items()
+                 if not any(o in k.lower() for o in CLAVES_OCULTAS) and k != "Especialidad" and str(v).strip()]
+        f_valor = tkfont.Font(family="Segoe UI", size=12)
+        f_titulo = tkfont.Font(family="Segoe UI", size=21, weight="bold")
+        alto_filas = sum(24 * max(1, -(-f_valor.measure(v) // px(ancho_texto - 120))) for _, v in filas)
+        lineas_titulo = max(1, -(-f_titulo.measure(titulo) // px(ancho_texto)))
+        alto = M + 24 + 24 + 14 + 40 * lineas_titulo + 8 + 12 + 34 + alto_filas + 14 + 14 + 48 + 14 + 50 + 22 + M
+        alto = max(alto, 360)
+        self.geometry(f"{W}x{alto}")
+
+        # Emblema circular con la huella de la app, a la izquierda (se funde con el panel).
+        centro_emblema = (M + 108, M + 40 + 88)
+        panel = dibujar_panel(px(W), px(alto), px(M), self.color, self.FONDO, self.CLAVE, px(30),
+                              dibujar_emblema(px(176), self.color), (px(centro_emblema[0]), px(centro_emblema[1])))
+        self.fondo = ImageTk.PhotoImage(panel)
+
+        def fondo_en(x: float, y: float) -> str:
+            """Color del panel en ese punto: los controles lo usan en sus esquinas para fundirse."""
+            return "#%02X%02X%02X" % panel.getpixel((min(px(x), panel.width - 1), min(px(y), panel.height - 1)))[:3]
+        lienzo = self.lienzo = tk.Canvas(self, width=px(W), height=px(alto), highlightthickness=0, bd=0,
+                                         bg=self.CLAVE)
+        lienzo.place(x=0, y=0)
+        lienzo.create_image(0, 0, image=self.fondo, anchor="nw")
+        lienzo.bind("<ButtonPress-1>", self._tomar)
+        lienzo.bind("<B1-Motion>", self._arrastrar)
+
+        def texto(x, y, t, tam, color, peso="normal", ancla="w", ancho=None):
+            return lienzo.create_text(px(x), px(y), text=t, font=("Segoe UI", tam, peso), fill=color, anchor=ancla,
+                                      width=px(ancho) if ancho else 0)
+
+        # Cabecera: "NUEVA SOLICITUD", campana con las que esperan y botón cerrar.
+        y = M + 24
+        texto(X, y, "ⓘ  NUEVA SOLICITUD", 11, self.claro, "bold")
+        if en_espera:
+            texto(W - M - 70, y, f"🔔 {en_espera} en espera", 10, "#FECDCA", "bold", "e")
+        cerrar = texto(W - M - 30, y, "✕", 15, "#D0D5DD", ancla="center")
+        lienzo.tag_bind(cerrar, "<Button-1>", lambda _e: self.cerrar())
+        lienzo.tag_bind(cerrar, "<Enter>", lambda _e: lienzo.itemconfigure(cerrar, fill="white"))
+        lienzo.tag_bind(cerrar, "<Leave>", lambda _e: lienzo.itemconfigure(cerrar, fill="#D0D5DD"))
+        y += 24
+        texto(X, y, subtitulo, 11, "#98A2B3")
+        y += 14
+        cartel = texto(X, y, titulo, 21, "white", "bold", "nw", ancho_texto)
+        y = lienzo.bbox(cartel)[3] / esc + 8
+        lienzo.create_line(px(X), px(y), px(W - M - 30), px(y), fill=mezclar(self.color, self.FONDO, 0.4), width=2)
+        y += 12
+
+        # Cliente y hace cuánto lo pidió.
+        texto(X, y, f"👤  {solicitud['nombre']}", 15, "white", "bold", "nw")
+        self.hace = texto(W - M - 30, y + 4, "", 11, "#98A2B3", ancla="ne")
+        self._actualizar_hace()
+        y += 34
+        for etiqueta, valor in filas:
+            texto(X, y + 1, etiqueta.capitalize(), 11, "#98A2B3", "bold", "nw")
+            t = texto(X + 120, y, valor, 12, "#F2F4F7", ancla="nw", ancho=ancho_texto - 120)
+            y = lienzo.bbox(t)[3] / esc + 5
+        y += 14
+
+        # Fecha y hora de la cita.
+        texto(X, y, "📅  Fecha", 10, "#98A2B3", "bold")
+        texto(X + 182, y, "🕒  Hora", 10, "#98A2B3", "bold")
+        y += 14
+        estilo_caja = dict(height=42, corner_radius=14, font=fuente(13), fg_color="#101B31", bg_color=self.FONDO,
+                           border_color=mezclar(self.color, self.FONDO, 0.3), border_width=2, text_color="white",
+                           placeholder_text_color="#667085")
+        estilo_caja["bg_color"] = fondo_en(X + 2, y + 2)
+        self.fecha = ctk.CTkEntry(self, width=170, placeholder_text="hoy, mañana, 30/12", **estilo_caja)
         self.fecha.insert(0, "mañana" if app.recepcion.agenda_llena() else "hoy")
-        self.hora = ctk.CTkEntry(agenda, placeholder_text="Hora (ej. 3:30 pm)", height=34)
-        self.hora.grid(row=1, column=1, sticky="ew", padx=(4, 10), pady=(0, 6))
-        agenda.grid_columnconfigure((0, 1), weight=1)
-        ctk.CTkButton(agenda, text="✅  Agendar y avisar al cliente", height=38, corner_radius=10,
-                      font=fuente(13, "bold"), fg_color=color, hover_color=color, text_color="white",
-                      command=self.agendar).grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
+        self.hora = ctk.CTkEntry(self, width=170, placeholder_text="ej. 3:30 pm", **estilo_caja)
+        self.fecha.place(x=X, y=y)
+        self.hora.place(x=X + 182, y=y)
         self.hora.bind("<Return>", lambda _e: self.agendar())
+        self.aviso = texto(X + 366, y + 21, "", 10, "#FDA29B", "bold", ancho=W - M - 36 - (X + 366))
+        y += 48 + 16
 
-        botones = ctk.CTkFrame(marco, fg_color="transparent")
-        botones.pack(fill="x", padx=10, pady=(0, 10))
-        estilo = dict(height=32, corner_radius=10, font=fuente(12), fg_color="#344054", hover_color="#475467",
-                      text_color="white")
-        ctk.CTkButton(botones, text="💬 Abrir chat", command=self.abrir_chat, **estilo).pack(
-            side="left", expand=True, fill="x", padx=(0, 4))
-        ctk.CTkButton(botones, text="↩ Echar para atrás", command=self.echar_atras, **estilo).pack(
-            side="left", expand=True, fill="x", padx=(4, 0))
-        self.aviso = ctk.CTkLabel(marco, text="", font=fuente(11), text_color="#FDA29B")
-        self.al_frente = True
+        # Botón principal tipo "píldora" con borde luminoso; las acciones secundarias van bajo el emblema.
+        ctk.CTkButton(self, text="Agendar y avisar   ›", width=W - M - 30 - X, height=50, corner_radius=25,
+                      font=fuente(15, "bold"), fg_color="#0B1730", hover_color=mezclar(self.color, "#0B1730", 0.35),
+                      border_width=2, border_color=self.claro, text_color="white", bg_color=fondo_en(X + 2, y + 2),
+                      command=self.agendar).place(x=X, y=y)
+        estilo_link = dict(height=34, corner_radius=17, font=fuente(12), fg_color=self.FONDO, bg_color=self.FONDO,
+                           hover_color="#1D2939", text_color="#D0D5DD", border_width=1, border_color="#344054")
+        y_links = centro_emblema[1] + 88 + 14
+        for i, (texto_boton, accion) in enumerate((("💬  Abrir chat", self.abrir_chat),
+                                                    ("↩  Echar para atrás", self.echar_atras))):
+            x0, y0 = centro_emblema[0] - 80, y_links + 42 * i
+            color_aqui = fondo_en(x0 + 2, y0 + 2)
+            ctk.CTkButton(self, text=texto_boton, width=160, command=accion,
+                          **{**estilo_link, "bg_color": color_aqui, "fg_color": color_aqui}).place(x=x0, y=y0)
         self.bind("<Map>", lambda _e: self.lift())
+
+    def _actualizar_hace(self):
+        if not self.winfo_exists():
+            return
+        minutos = int((time.time() - self.solicitud["momento"]) // 60)
+        texto = "🕒 Hace un momento" if minutos < 1 else f"🕒 Hace {minutos} min" if minutos < 60 else \
+            f"🕒 Hace {minutos // 60} h {minutos % 60} min"
+        self.lienzo.itemconfigure(self.hace, text=texto)
+        self.after(30_000, self._actualizar_hace)
 
     def _tomar(self, e):
         self._desde = (e.x_root - self.winfo_x(), e.y_root - self.winfo_y())
@@ -3237,7 +3303,7 @@ class Burbuja(ctk.CTkToplevel):
         self.lift()
 
     def echar_atras(self):
-        """Deja de estar encima de todo: queda detrás de las demás ventanas (se recupera con "🔔 Solicitudes")."""
+        """Deja de estar encima de todo (se recupera con "🔔 Solicitudes por agendar")."""
         self.al_frente = False
         self.attributes("-topmost", False)
         self.lower()
@@ -3253,19 +3319,115 @@ class Burbuja(ctk.CTkToplevel):
     def agendar(self):
         fecha, hora = self.fecha.get().strip(), self.hora.get().strip()
         if not hora:
-            self.aviso.configure(text="Escriba la hora de la cita.")
-            self.aviso.pack(pady=(0, 8))
+            self.lienzo.itemconfigure(self.aviso, text="⚠ Escriba la hora")
             self.hora.focus()
             return
         if not self.app.confirmar_cita(self.clave, self.servicio, self.datos, fecha or "hoy", hora):
-            self.aviso.configure(text="Esta conversación ya se finalizó: no se pudo avisar al cliente.")
-            self.aviso.pack(pady=(0, 8))
+            self.lienzo.itemconfigure(self.aviso, text="⚠ La conversación ya se finalizó")
             return
         self.cerrar()
 
     def cerrar(self):
-        self.app.quitar_burbuja(self)
         self.destroy()
+        self.app.siguiente_solicitud()
+
+
+def mezclar(color: str, otro: str, cuanto: float) -> str:
+    """Mezcla dos colores #RRGGBB (cuanto = proporción del segundo)."""
+    a = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(otro[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * cuanto):02X}" for x, y in zip(a, b))
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def dibujar_panel(ancho: int, alto: int, margen: int, color: str, fondo: str, clave: str,
+                  radio_panel: int = 30, emblema: Image.Image | None = None,
+                  centro: tuple[int, int] = (0, 0)) -> Image.Image:
+    """Panel oscuro de vidrio con borde luminoso del color del servicio (como una notificación moderna)."""
+    from PIL import ImageDraw, ImageFilter
+
+    escala = 2  # se dibuja al doble y se reduce: bordes suaves
+    W, H, m = ancho * escala, alto * escala, margen * escala
+    radio = radio_panel * escala
+    imagen = Image.new("RGB", (W, H), _rgb("#03060D"))
+    # Resplandor exterior.
+    brillo = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(brillo).rounded_rectangle((m, m, W - m, H - m), radio, outline=255, width=10 * escala)
+    brillo = brillo.filter(ImageFilter.GaussianBlur(11 * escala))
+    imagen.paste(Image.new("RGB", (W, H), _rgb(color)), (0, 0), brillo.point(lambda v: int(v * 0.85)))
+    # Interior con un degradado suave desde la esquina superior izquierda.
+    interior = Image.new("RGB", (W, H), _rgb(fondo))
+    luz = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(luz).ellipse((-W // 3, -H, W // 2, H // 1.3), fill=60)
+    luz = luz.filter(ImageFilter.GaussianBlur(60 * escala))
+    interior.paste(Image.new("RGB", (W, H), _rgb(color)), (0, 0), luz)
+    mascara = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mascara).rounded_rectangle((m, m, W - m, H - m), radio, fill=255)
+    imagen.paste(interior, (0, 0), mascara)
+    # Borde nítido y brillante.
+    borde = ImageDraw.Draw(imagen)
+    borde.rounded_rectangle((m, m, W - m, H - m), radio, outline=_rgb(mezclar(color, "#FFFFFF", 0.35)),
+                            width=2 * escala)
+    imagen = imagen.resize((ancho, alto), Image.LANCZOS)
+    if emblema is not None:
+        imagen.paste(emblema, (centro[0] - emblema.width // 2, centro[1] - emblema.height // 2), emblema)
+    # Fuera de la forma redondeada (con el resplandor incluido) la ventana es transparente.
+    forma = Image.new("L", (ancho, alto), 0)
+    ImageDraw.Draw(forma).rounded_rectangle((2, 2, ancho - 3, alto - 3), margen + 26, fill=255)
+    fuera = Image.new("RGB", (ancho, alto), _rgb(clave))
+    fuera.paste(imagen, (0, 0), forma)
+    return fuera
+
+
+def dibujar_emblema(tam: int, color: str) -> Image.Image:
+    """Círculo luminoso con la huella del logo de la app."""
+    from PIL import ImageDraw, ImageFilter
+
+    escala = 2
+    T = tam * escala
+    base = Image.new("RGBA", (T, T), (0, 0, 0, 0))
+    claro = _rgb(mezclar(color, "#FFFFFF", 0.4))
+    # Halo.
+    halo = Image.new("L", (T, T), 0)
+    ImageDraw.Draw(halo).ellipse((T * 0.12, T * 0.12, T * 0.88, T * 0.88), outline=255, width=8 * escala)
+    halo = halo.filter(ImageFilter.GaussianBlur(9 * escala))
+    base.paste(Image.new("RGBA", (T, T), _rgb(color) + (255,)), (0, 0), halo)
+    d = ImageDraw.Draw(base)
+    d.ellipse((T * 0.14, T * 0.14, T * 0.86, T * 0.86), fill=_rgb("#08101F") + (255,))
+    d.ellipse((T * 0.14, T * 0.14, T * 0.86, T * 0.86), outline=claro + (255,), width=3 * escala)
+    # Anillos segmentados, como en un tablero.
+    for i in range(0, 360, 45):
+        d.arc((T * 0.05, T * 0.05, T * 0.95, T * 0.95), i, i + 30, fill=_rgb(color) + (255,), width=3 * escala)
+    d.arc((T * 0.2, T * 0.2, T * 0.8, T * 0.8), 200, 340, fill=claro + (180,), width=2 * escala)
+    # Huella del logo (los píxeles claros del icono).
+    try:
+        icono = Image.open(CARPETA / "icono.ico")
+        icono.size = (256, 256)
+        icono = icono.convert("RGBA")
+        gris = icono.convert("L").point(lambda v: 255 if v > 200 else 0)
+        huella = Image.new("RGBA", icono.size, (255, 255, 255, 0))
+        from PIL import ImageChops
+
+        # Solo la huella: píxeles claros y totalmente opacos (sin el borde suavizado del cuadrado del icono).
+        opaco = icono.getchannel("A").point(lambda v: 255 if v > 250 else 0)
+        mascara_huella = ImageChops.multiply(gris, opaco).filter(ImageFilter.MinFilter(3))
+        huella.putalpha(mascara_huella)
+        caja = mascara_huella.getbbox()
+        if caja:
+            huella = huella.crop(caja)
+            lado = int(T * 0.36)
+            huella.thumbnail((lado, lado), Image.LANCZOS)
+            sombra = Image.new("RGBA", huella.size, _rgb(color) + (0,))
+            sombra.putalpha(huella.getchannel("A").filter(ImageFilter.GaussianBlur(6 * escala)))
+            px, py = (T - huella.width) // 2, (T - huella.height) // 2
+            base.alpha_composite(sombra, (px, py))
+            base.alpha_composite(huella, (px, py))
+    except (OSError, ValueError):
+        pass
+    return base.resize((tam, tam), Image.LANCZOS)
 
 
 class EditorMenu(ctk.CTkToplevel):

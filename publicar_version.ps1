@@ -1,4 +1,4 @@
-# Arma el instalador de la versión que dice VERSION en asistente_whatsapp.py y la publica en GitHub Releases.
+﻿# Arma el instalador de la versión que dice VERSION en asistente_whatsapp.py y la publica en GitHub Releases.
 # Los asistentes instalados la verán con "Buscar actualizaciones" y se actualizarán con un clic.
 # Antes: cambie VERSION en asistente_whatsapp.py y #define Version en instalador.iss, y suba el código (git push).
 $ErrorActionPreference = "Stop"
@@ -19,7 +19,12 @@ $instalador = "salida_instalador\Instalar_AsistenteVet_$version.exe"
 
 Write-Host "[2/3] Creando la publicación v$version en GitHub..."
 # Usa la sesión de GitHub que Git ya tiene guardada en este computador.
-$token = ("protocol=https`nhost=github.com`n`n" | git credential fill | Select-String '^password=').ToString().Substring(9)
+$pedido = Join-Path $env:TEMP "pedido_credencial.txt"
+[IO.File]::WriteAllText($pedido, "protocol=https`nhost=github.com`n`n")
+$linea = cmd /c "git credential fill < `"$pedido`"" | Select-String '^password='
+Remove-Item $pedido
+if ($linea -eq $null) { throw "No hay sesión de GitHub guardada: haga un git push para iniciar sesión." }
+$token = $linea.ToString().Substring(9).Trim()
 $cabeceras = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+json" }
 $cuerpo = @{ tag_name = "v$version"; target_commitish = "main"; name = "Versión $version" } | ConvertTo-Json
 $pub = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" -Headers $cabeceras `

@@ -88,7 +88,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -329,7 +329,10 @@ FLUJOS = {
     "humano": "Pasar directo al personal",
     "datos": "Hacer preguntas propias (⚙ Detalles)",
 }
-OPCIONES_HISTORIA = ["Sí, ya tiene historia clínica", "No, sería su primera consulta"]
+OPCIONES_HISTORIA = ["Sí, ya tiene historia clínica", "No, sería su primera consulta",
+                     "Ya estoy registrado, pero es un nuevo integrante 🐾"]
+HISTORIA_INTEGRANTE = "Propietario registrado · nuevo integrante"  # solo se piden la cédula y los datos de la mascota
+CAMPOS_MASCOTA = 6  # los primeros campos de CAMPOS_NUEVO son de la mascota; los demás, del propietario
 OPCIONES_CONTROL = ["Consulta (primera vez)", "Revisión de control (seguimiento)"]
 MAX_OPCIONES_ENCUESTA = 12  # límite de WhatsApp
 NUMEROS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
@@ -393,6 +396,10 @@ MENU_INICIAL = {
     "pedir_cedula": "¡Qué bueno tenerles de nuevo! 😊 Para ubicar la historia clínica, ¿nos regala por favor "
                     "el número de *cédula del propietario*?",
     "pedir_paciente": "Muchas gracias. ¿Y cómo se llama su mascota? 🐶🐱",
+    "pedir_cedula_integrante": "¡Qué alegría que la familia crezca! 🐾 Como usted ya está registrado, solo necesitamos "
+                               "el número de *cédula del propietario* para ubicar sus datos.",
+    "datos_integrante": "¡Muchas gracias! Ahora unos datos de su *nuevo integrante* para crear su historia clínica. "
+                        "Le iré preguntando uno por uno 😊",
     "pedir_cedula_revision": "Para ubicar la historia clínica, ¿nos regala por favor el número de *cédula del propietario*? 📋",
     "volver_atras": "¡Claro que sí! Regresemos ↩️",
     "pregunta_control": "¿La cita de *{opcion}* es una consulta de primera vez o una revisión de control (seguimiento)? 🩺",
@@ -690,7 +697,8 @@ class Recepcion:
             preguntas = servicio.get("preguntas", [])
             i = int(paso.split("_")[1])
             return [preguntas[i]["pregunta"]] if i < len(preguntas) else []
-        textos = {"cedula": "pedir_cedula", "paciente": "pedir_paciente", "producto": "pregunta_producto"}
+        textos = {"cedula": "pedir_cedula", "paciente": "pedir_paciente", "producto": "pregunta_producto",
+                  "cedula_integrante": "pedir_cedula_integrante"}
         return [self.texto(textos[paso], servicio=datos.get("servicio", ""))] if paso in textos else []
 
     def marcar_libre(self, clave: str):
@@ -938,6 +946,10 @@ class Recepcion:
             return self.continuar_cita(e, servicio, ["¡Muchas gracias! Lo tenemos en cuenta ✅"])
 
         if paso == "historia":
+            if t.startswith("3") or any(p in t for p in ("integrante", "nueva mascota", "mascota nueva",
+                                                         "otra mascota", "nuevo miembro", "registrad")):
+                datos["historia"] = HISTORIA_INTEGRANTE
+                return self.siguiente(e, "cedula_integrante", "pedir_cedula_integrante")
             if t.startswith(("1", "si", "ya")):
                 datos["historia"] = "Paciente existente"
                 return self.siguiente(e, "cedula", "pedir_cedula")
@@ -945,6 +957,13 @@ class Recepcion:
                 datos["historia"] = "Paciente nuevo"
                 return self.preguntar_dato(e, 0, [self.texto("datos_nuevo")])
             return self.no_entendido(e, lambda: self.preguntar_historia(e, [self.menu["opcion_invalida"]]))
+
+        if paso == "cedula_integrante":
+            numeros = re.sub(r"\D", "", texto)
+            if not 5 <= len(numeros) <= 12:
+                return self.no_entendido(e, lambda: Resultado(mensajes=[self.menu["cedula_invalida"]]))
+            datos["Cédula del propietario"] = numeros
+            return self.preguntar_dato(e, 0, [self.texto("datos_integrante")])
 
         if paso == "cedula":
             numeros = re.sub(r"\D", "", texto)
@@ -962,9 +981,7 @@ class Recepcion:
             if not valor:
                 return self.no_entendido(e, lambda: Resultado(mensajes=[self.texto("dato_invalido", ayuda=ayuda)]))
             datos[etiqueta] = valor
-            if i + 1 < len(CAMPOS_NUEVO):
-                return self.preguntar_dato(e, i + 1)
-            return self.finalizar(e)
+            return self.preguntar_dato(e, i + 1)
 
         if paso == "paciente":
             datos["paciente"] = texto.strip()
@@ -1050,10 +1067,12 @@ class Recepcion:
         return self.preguntar_servicio(e, [self.texto(mensaje)])
 
     def preguntar_dato(self, e: dict, i: int, antes: list[str] | None = None) -> Resultado:
-        """Pregunta el dato obligatorio número i de un paciente nuevo (salta los que ya dio, p. ej. la especie en Vacunas)."""
-        while i < len(CAMPOS_NUEVO) and CAMPOS_NUEVO[i][1] in e["datos"]:
+        """Pregunta el dato obligatorio número i de un paciente nuevo (salta los que ya dio, p. ej. la especie en Vacunas).
+        Si el propietario ya está registrado (nuevo integrante), solo se preguntan los datos de la mascota."""
+        total = CAMPOS_MASCOTA if e["datos"].get("historia") == HISTORIA_INTEGRANTE else len(CAMPOS_NUEVO)
+        while i < total and CAMPOS_NUEVO[i][1] in e["datos"]:
             i += 1
-        if i == len(CAMPOS_NUEVO):
+        if i >= total:
             return self.finalizar(e)
         clave = CAMPOS_NUEVO[i][0]
         e["paso"], e["intentos"], e["opciones"] = clave, 0, []
@@ -3197,7 +3216,9 @@ class Burbuja(ctk.CTkToplevel):
                  if not any(o in k.lower() for o in CLAVES_OCULTAS) and k != "Especialidad" and str(v).strip()]
         f_valor = tkfont.Font(family="Segoe UI", size=12)
         f_titulo = tkfont.Font(family="Segoe UI", size=21, weight="bold")
-        alto_filas = sum(24 * max(1, -(-f_valor.measure(v) // px(ancho_texto - 120))) for _, v in filas)
+        f_dato = tkfont.Font(family="Segoe UI", size=11, weight="bold")
+        alto_filas = sum(22 * max(-(-f_valor.measure(v) // px(ancho_texto - 190)),
+                                  -(-f_dato.measure(k.capitalize()) // px(138)), 1) + 16 for k, v in filas) + 22
         lineas_titulo = max(1, -(-f_titulo.measure(titulo) // px(ancho_texto)))
         alto = M + 24 + 24 + 14 + 40 * lineas_titulo + 8 + 12 + 34 + alto_filas + 14 + 14 + 48 + 14 + 50 + 22 + M
         alto = max(alto, 360)
@@ -3246,11 +3267,21 @@ class Burbuja(ctk.CTkToplevel):
         self.hace = texto(W - M - 30, y + 4, "", 11, "#98A2B3", ancla="ne")
         self._actualizar_hace()
         y += 34
+        if filas:
+            texto(X, y, "📋 Toque un dato para copiarlo", 9, "#667085", ancla="nw")
+            y += 22
+        # Cada dato es una fila propia: al tocarla se copia SOLO ese dato (para pegarlo en la historia clínica).
         for etiqueta, valor in filas:
-            texto(X, y + 1, etiqueta.capitalize(), 11, "#98A2B3", "bold", "nw")
-            t = texto(X + 120, y, valor, 12, "#F2F4F7", ancla="nw", ancho=ancho_texto - 120)
-            y = lienzo.bbox(t)[3] / esc + 5
-        y += 14
+            fondo_fila = lienzo.create_rectangle(px(X - 8), px(y), px(W - M - 26), px(y + 30), width=0,
+                                                 fill=fondo_en(X - 6, y + 2))
+            nombre_dato = texto(X, y + 7, etiqueta.capitalize(), 11, "#98A2B3", "bold", "nw", 138)
+            t = texto(X + 150, y + 6, valor, 12, "#F2F4F7", ancla="nw", ancho=ancho_texto - 190)
+            abajo = max(lienzo.bbox(t)[3], lienzo.bbox(nombre_dato)[3]) / esc + 6
+            lienzo.coords(fondo_fila, px(X - 8), px(y), px(W - M - 26), px(abajo))
+            icono = texto(W - M - 36, (y + abajo) / 2, "⧉", 13, "#667085", ancla="e")
+            self._fila_copiable([fondo_fila, t, icono, nombre_dato], fondo_fila, icono, valor)
+            y = abajo + 4
+        y += 12
 
         # Fecha y hora de la cita.
         texto(X, y, "📅  Fecha", 10, "#98A2B3", "bold")
@@ -3284,6 +3315,30 @@ class Burbuja(ctk.CTkToplevel):
             ctk.CTkButton(self, text=texto_boton, width=160, command=accion,
                           **{**estilo_link, "bg_color": color_aqui, "fg_color": color_aqui}).place(x=x0, y=y0)
         self.bind("<Map>", lambda _e: self.lift())
+
+    def _fila_copiable(self, elementos: list, fondo_fila, icono, valor: str):
+        """Resalta la fila al pasar el mouse y copia su valor al tocarla."""
+        lienzo = self.lienzo
+        normal = lienzo.itemcget(fondo_fila, "fill")
+        resaltado = mezclar(self.color, self.FONDO, 0.78)
+
+        def encima(_e=None, activo=True):
+            lienzo.itemconfigure(fondo_fila, fill=resaltado if activo else normal)
+            lienzo.configure(cursor="hand2" if activo else "")
+
+        def copiar(_e=None):
+            self.clipboard_clear()
+            self.clipboard_append(valor)
+            lienzo.itemconfigure(icono, text="✓ Copiado", fill="#6CE9A6")
+            self.after(1400, lambda: lienzo.itemconfigure(icono, text="⧉", fill="#667085"))
+            return "break"  # no empieza a arrastrar la burbuja
+
+        for item in set(elementos):
+            if item == 1:  # la imagen de fondo del panel
+                continue
+            lienzo.tag_bind(item, "<Enter>", encima)
+            lienzo.tag_bind(item, "<Leave>", lambda e: encima(e, False))
+            lienzo.tag_bind(item, "<Button-1>", copiar)
 
     def _actualizar_hace(self):
         if not self.winfo_exists():
@@ -3452,6 +3507,8 @@ class EditorMenu(ctk.CTkToplevel):
         ("pregunta_control", "¿Primera vez o revisión de control? ({opcion} = especialidad elegida)", 50),
         ("pista_volver", "Recordatorio de cómo volver atrás (tras elegir un servicio sin lista)", 50),
         ("datos_nuevo", "Si es nuevo: mensaje antes de pedir los datos", 70),
+        ("pedir_cedula_integrante", "Nuevo integrante (propietario registrado): pedir la cédula", 50),
+        ("datos_integrante", "Nuevo integrante: antes de los datos de la mascota", 50),
         ("nuevo_mascota", "Paciente nuevo · nombre de la mascota", 40),
         ("nuevo_especie", "Paciente nuevo · perro o gato (1 = Perro, 2 = Gato)", 70),
         ("nuevo_sexo", "Paciente nuevo · sexo (1 = Macho, 2 = Hembra)", 70),

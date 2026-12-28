@@ -45,3 +45,14 @@ La sesión de WhatsApp y las conversaciones se guardan en `%LOCALAPPDATA%\Asiste
 
 > WhatsApp no autoriza oficialmente los clientes no oficiales: existe el riesgo de que cierre la sesión.
 > Para un uso intensivo, considera la API oficial de WhatsApp Business.
+
+## Actualizaciones
+
+El asistente revisa al abrir (y cada 2 horas) si hay una versión nueva publicada en
+[Releases](https://github.com/Jhodysmith/ASISTENTE-DE-WASAP-/releases). Si la hay, aparece un botón
+naranja **"⬆ Actualizar a la versión X"**; también se puede tocar **"Buscar actualizaciones"** abajo a la izquierda.
+Se descarga, se instala sola y el asistente se vuelve a abrir, conservando la clave, el menú, las respuestas
+y el WhatsApp vinculado.
+
+Para publicar una versión nueva: cambie `VERSION` en `asistente_whatsapp.py` y `#define Version` en
+`instalador.iss`, suba el código y ejecute `publicar_version.ps1`.

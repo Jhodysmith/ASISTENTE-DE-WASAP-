@@ -1,4 +1,4 @@
-"""Asistente gratuito para responder mensajes de WhatsApp de forma formal y educada.
+﻿"""Asistente gratuito para responder mensajes de WhatsApp de forma formal y educada.
 
 - Se vincula a tu WhatsApp escaneando un código QR (como WhatsApp Web).
 - Cuando llega un mensaje, Google Gemini (capa gratuita) redacta una respuesta.
@@ -87,7 +87,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -340,6 +340,8 @@ MENU_INICIAL = {
               "estamos aquí para cuidar de su mascota y ayudarle en todo lo que necesite. 🐾",
     "aviso_agenda_llena": "📅 Le informamos que por hoy *ya no tenemos agenda disponible*. Con mucho gusto podemos "
                           "agendarle una cita para *otro día*. 😊",
+    "confirmacion_cita": "✅ ¡Listo, {nombre}! Su cita de *{servicio}* para *{mascota}* quedó agendada para "
+                         "*{fecha}* a las *{hora}*. Le esperamos con mucho gusto. 🐾",
     "encuesta_servicio": "Para atenderle mejor, cuéntenos por favor: ¿en qué podemos ayudarle hoy?",
     "servicios": [
         {"nombre": "Consulta general", "flujo": "cita"},
@@ -623,6 +625,7 @@ class Resultado:
     resumen: str = ""  # resumen de la solicitud recogida por el menú
     urgente: bool = False
     cerrar: bool = False  # True: el cliente dio por finalizada la conversación
+    datos: dict | None = None  # datos recogidos por el menú: se muestran en la burbuja de aviso
 
 
 class Recepcion:
@@ -807,7 +810,8 @@ class Recepcion:
                 # Ante una posible urgencia no se muestra el menú: pasa directo al personal.
                 self.estado[clave] = {"fecha": hoy, "paso": "libre", "datos": {}, "intentos": 0}
                 self.guardar()
-                return Resultado(atender=True, urgente=True, resumen="⚠️ Posible URGENCIA: atender de inmediato")
+                return Resultado(atender=True, urgente=True, resumen="⚠️ Posible URGENCIA: atender de inmediato",
+                                 datos={"servicio": "Urgencia", "mensaje": texto.strip()})
             e = self.estado[clave] = {"fecha": hoy, "paso": "servicio", "datos": {}, "intentos": 0}
             antes = [self.texto("saludo")]
             if self.agenda_llena():
@@ -1062,7 +1066,8 @@ class Recepcion:
             # Tras tres respuestas no válidas, mejor que lo atienda una persona.
             e["paso"] = "libre"
             self.guardar()
-            return Resultado(atender=True, resumen=self.resumir(e["datos"], "El cliente no pudo usar el menú"))
+            return Resultado(atender=True, resumen=self.resumir(e["datos"], "El cliente no pudo usar el menú"),
+                             datos={"servicio": "Atender al cliente", **e["datos"]})
         self.guardar()
         return repetir()
 
@@ -1071,7 +1076,7 @@ class Recepcion:
         self.guardar()
         return Resultado(
             mensajes=[self.texto("final", servicio=e["datos"].get("servicio", ""))],
-            atender=True, resumen=self.resumir(e["datos"]),
+            atender=True, resumen=self.resumir(e["datos"]), datos=dict(e["datos"]),
         )
 
     @staticmethod
@@ -1574,6 +1579,11 @@ class App:
                                               fg_color="#F79009", hover_color="#DC6803", text_color="white",
                                               border_width=2, border_color="#FEC84B")
         self._version_nueva: tuple[str, str] | None = None
+        self.boton_solicitudes = ctk.CTkButton(pie, text="", height=40, corner_radius=12, font=fuente(13, "bold"),
+                                               fg_color="#9333EA", hover_color="#7E22CE", text_color="white",
+                                               command=self.traer_solicitudes)
+        self.burbujas_aviso: list[Burbuja] = []
+        self.solicitudes_espera: list[tuple] = []  # solicitudes que esperan lugar en pantalla
         self.auto_general.pack(fill="x", pady=(0, 8))
         self.agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
@@ -1726,7 +1736,7 @@ class App:
 
     def _ev_error_vinculacion(self, error: str):
         self.poner_estado("No se pudo vincular", "#FDA29B")
-        messagebox.showerror("Vincular WhatsApp", f"WhatsApp rechazó la vinculación:\n{error}\n\n"
+        self.avisar("Vincular WhatsApp", f"WhatsApp rechazó la vinculación:\n{error}\n\n"
                              "Cierre y vuelva a abrir el asistente para obtener un código QR nuevo.")
 
     def _ev_vinculado(self, _):
@@ -1757,7 +1767,7 @@ class App:
         self.puente.iniciar()
 
     def _ev_error_desvincular(self, texto: str):
-        messagebox.showwarning(
+        self.avisar(
             "Desvincular",
             f"WhatsApp no confirmó la desvinculación ({texto}).\n\nLa sesión se borró en este equipo. Si el "
             "dispositivo sigue apareciendo en el celular, quítelo en WhatsApp › Dispositivos vinculados.",
@@ -1765,14 +1775,14 @@ class App:
 
     def _ev_error_conexion(self, texto: str):
         self.poner_estado("No se pudo conectar", "#FFB4AB")
-        messagebox.showerror("WhatsApp", f"No se pudo conectar con WhatsApp:\n{texto}")
+        self.avisar("WhatsApp", f"No se pudo conectar con WhatsApp:\n{texto}")
 
     def _ev_gemini_ok(self, modelo: str):
         self.info_gemini.configure(text=f"●  IA lista · {modelo}")
 
     def _ev_gemini_error(self, texto: str):
         self.info_gemini.configure(text="IA con errores", text_color="#FDA29B")
-        messagebox.showerror("Gemini", texto + "\n\nSi la clave está mal escrita, use \"🔑 Cambiar clave de Gemini\" "
+        self.avisar("Gemini", texto + "\n\nSi la clave está mal escrita, use \"🔑 Cambiar clave de Gemini\" "
                              "(abajo a la izquierda).")
 
     def revisar_actualizacion(self, avisar: bool = False):
@@ -1803,11 +1813,11 @@ class App:
                 self.instalar_actualizacion(version, enlace)
         elif avisar:
             if error:
-                messagebox.showinfo("Actualizaciones", f"No se pudo consultar si hay versiones nuevas.\n\n"
+                self.avisar("Actualizaciones", f"No se pudo consultar si hay versiones nuevas.\n\n"
                                     f"Revise la conexión a internet. Si el repositorio de GitHub es privado, las "
                                     f"actualizaciones se instalan con el instalador nuevo, encima del actual.\n\n({error[:120]})")
             else:
-                messagebox.showinfo("Actualizaciones", f"Ya tiene la versión más reciente ({VERSION}).")
+                self.avisar("Actualizaciones", f"Ya tiene la versión más reciente ({VERSION}).")
 
     def _parpadear_actualizacion(self, encendido: bool = True):
         """Cambia suavemente el borde del botón de actualizar para que se note."""
@@ -1843,11 +1853,30 @@ class App:
         if error:
             self.info_version.configure(text=f"Versión {VERSION} · Buscar actualizaciones")
             self.boton_actualizar.configure(state="normal", text="⬆   Reintentar la actualización")
-            messagebox.showerror("Actualización", f"No se pudo descargar la actualización:\n{error[:200]}")
+            self.avisar("Actualización", f"No se pudo descargar la actualización:\n{error[:200]}")
             return
         # El instalador cierra el asistente, se instala sin preguntar nada y lo vuelve a abrir.
         subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ABRIR=1"], close_fds=True)
         self.raiz.after(500, self.raiz.destroy)
+
+    def avisar(self, titulo: str, texto: str):
+        """Aviso que NO detiene el asistente (messagebox sí lo detenía: mientras estaba abierto no se procesaban
+        los mensajes de los clientes). Si llegan varios, se juntan en la misma ventana."""
+        self.aviso.configure(text=f"{titulo}: {texto.splitlines()[0][:90]}", text_color="#F97066")
+        ventana = getattr(self, "_ventana_aviso", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.texto.configure(text=texto[:600])
+            ventana.title(titulo)
+            ventana.lift()
+            return
+        ventana = self._ventana_aviso = ctk.CTkToplevel(self.raiz, fg_color=PANEL)
+        ventana.title(titulo)
+        ventana.resizable(False, False)
+        ventana.attributes("-topmost", True)
+        ventana.texto = ctk.CTkLabel(ventana, text=texto[:600], font=fuente(13), text_color=TEXTO, justify="left",
+                                     wraplength=420)
+        ventana.texto.pack(padx=22, pady=(20, 12))
+        ctk.CTkButton(ventana, text="Entendido", width=120, command=ventana.destroy).pack(pady=(0, 18))
 
     def cambiar_clave_gemini(self):
         clave = ctk.CTkInputDialog(title="Clave de Google Gemini",
@@ -2004,6 +2033,8 @@ class App:
         if self.actual == clave:
             self.mostrar_chat()
         self.raiz.bell()
+        if resultado.datos is not None:
+            self.notificar_solicitud(clave, chat, resultado.datos, resultado.urgente)
 
     def _ev_borrador(self, datos):
         clave, texto, error = datos
@@ -2024,7 +2055,7 @@ class App:
         clave, texto, error = datos
         self.btn_enviar.configure(state="normal")
         if error:
-            messagebox.showerror("WhatsApp", f"No se pudo enviar el mensaje:\n{error}")
+            self.avisar("WhatsApp", f"No se pudo enviar el mensaje:\n{error}")
             return
         chat = self.chats.get(clave)
         if chat is None:
@@ -2175,6 +2206,86 @@ class App:
             self.raiz.after_cancel(self._guardar_transparencia)
         self._guardar_transparencia = self.raiz.after(
             600, lambda: guardar_en_env("TRANSPARENCIA", str(int(self.transparencia.get()))))
+
+    # ---- burbujas de aviso de solicitudes
+
+    def notificar_solicitud(self, clave: str, chat: "Chat", datos: dict, urgente: bool):
+        """Cuando un cliente termina de dar sus datos aparece una burbuja de color encima de todo."""
+        vieja = next((b for b in self.burbujas_aviso if b.clave == clave), None)
+        if vieja is not None:  # una sola burbuja por cliente: la nueva reemplaza a la anterior
+            self.burbujas_aviso.remove(vieja)
+            vieja.destroy()
+        self.solicitudes_espera = [x for x in self.solicitudes_espera if x[0] != clave]
+        if len(self.burbujas_aviso) >= MAX_BURBUJAS:  # las demás esperan su turno (urgencias primero)
+            (self.solicitudes_espera.insert(0, (clave, chat.nombre, datos, urgente)) if urgente
+             else self.solicitudes_espera.append((clave, chat.nombre, datos, urgente)))
+            self.actualizar_solicitudes()
+            return
+        burbuja = Burbuja(self, clave, chat.nombre, datos, urgente)
+        self.burbujas_aviso.append(burbuja)
+        self.acomodar_burbujas()
+        self.actualizar_solicitudes()
+
+    def acomodar_burbujas(self):
+        """Apila las burbujas en la esquina inferior derecha de la pantalla (si no caben, en otra columna)."""
+        self.raiz.update_idletasks()
+        ancho_pantalla, alto_pantalla = self.raiz.winfo_screenwidth(), self.raiz.winfo_screenheight()
+        x, y = ancho_pantalla - Burbuja.ANCHO - 16, alto_pantalla - 60
+        for b in self.burbujas_aviso:
+            if getattr(b, "movida", False):
+                continue  # el personal la puso en otro lugar
+            alto = b.winfo_reqheight()
+            if y - alto < 10:
+                x, y = x - Burbuja.ANCHO - 12, alto_pantalla - 60
+            y -= alto
+            b.geometry(f"{Burbuja.ANCHO}x{alto}+{max(0, x)}+{max(0, y)}")
+            y -= 10
+
+    def quitar_burbuja(self, burbuja: "Burbuja"):
+        if burbuja in self.burbujas_aviso:
+            self.burbujas_aviso.remove(burbuja)
+        while self.solicitudes_espera and len(self.burbujas_aviso) < MAX_BURBUJAS:
+            clave, nombre, datos, urgente = self.solicitudes_espera.pop(0)
+            if clave in self.chats:
+                self.burbujas_aviso.append(Burbuja(self, clave, nombre, datos, urgente))
+        self.raiz.after(50, self.acomodar_burbujas)
+        self.raiz.after(60, self.actualizar_solicitudes)
+
+    def actualizar_solicitudes(self):
+        n = len(self.burbujas_aviso) + len(self.solicitudes_espera)
+        atras = sum(1 for b in self.burbujas_aviso if not b.al_frente)
+        if n:
+            self.boton_solicitudes.configure(text=f"🔔   Solicitudes por agendar ({n})" + (" · ver" if atras else ""))
+            if not self.boton_solicitudes.winfo_ismapped():
+                self.boton_solicitudes.pack(fill="x", pady=(0, 10), before=self.auto_general)
+        else:
+            self.boton_solicitudes.pack_forget()
+
+    def traer_solicitudes(self):
+        for b in self.burbujas_aviso:
+            b.traer_al_frente()
+        self.actualizar_solicitudes()
+
+    def confirmar_cita(self, clave: str, servicio: str, datos: dict, fecha: str, hora: str) -> bool:
+        """Envía al cliente la confirmación de la cita y la deja anotada en la conversación."""
+        chat = self.chats.get(clave)
+        if chat is None:
+            return False
+        mascota = datos.get("Mascota") or datos.get("paciente") or "su mascota"
+        self.recepcion.nombre_actual = primer_nombre(chat.nombre)
+        # "Su cita de *Oftalmología*" se lee mejor que "Su cita de *Cita con especialista*".
+        nombre_servicio = datos.get("Especialidad") or re.sub(r"(?i)^cita con ", "", servicio)
+        texto = self.recepcion.texto("confirmacion_cita", servicio=nombre_servicio, mascota=mascota, fecha=fecha,
+                                     hora=hora)
+        ahora = datetime.now().strftime("%H:%M")
+        self.agregar(chat, Mensaje("negocio", texto, ahora))
+        self.agregar(chat, Mensaje("sistema", f"📅 Cita agendada: {servicio} · {fecha} a las {hora}", ahora))
+        self.envios.put(("texto", chat.jid, texto))
+        chat.respondido_en, chat.cierre_preguntado = time.time(), False
+        self.marcar_atendido(clave)
+        self.aviso.configure(text=f"📅 Cita de {chat.nombre} agendada ({fecha}, {hora}) y confirmada por WhatsApp",
+                             text_color=ACENTO)
+        return True
 
     def cambiar_agenda_llena(self):
         """Mientras esté activo (y solo por hoy), el saludo avisa que no hay agenda y ofrece otro día."""
@@ -2391,7 +2502,7 @@ class App:
     def _ev_imagen_enviada(self, datos):
         clave, ruta, error = datos
         if error:
-            messagebox.showerror("WhatsApp", f"No se pudo enviar la imagen:\n{error}")
+            self.avisar("WhatsApp", f"No se pudo enviar la imagen:\n{error}")
             self.aviso.configure(text="")
             return
         chat = self.chats.get(clave)
@@ -2818,7 +2929,7 @@ class App:
         matriz.add_data(datos)
         celdas = matriz.get_matrix()
         tam = 7
-        if self.ventana_qr is None:
+        if self.ventana_qr is None or not self.ventana_qr.winfo_exists():  # el personal pudo haberla cerrado
             self.ventana_qr = ctk.CTkToplevel(self.raiz, fg_color=PANEL)
             self.ventana_qr.title("Vincular WhatsApp")
             self.ventana_qr.resizable(False, False)
@@ -2999,12 +3110,171 @@ class EditorRespuestas(ctk.CTkToplevel):
         self.aviso.configure(text=f"✓ \"{tema}\" eliminada", text_color=ACENTO)
 
 
+# ---------------------------------------------------------------- Burbujas de aviso
+
+# Color de cada tipo de servicio (se puede cambiar con "color" en el servicio de menu.json).
+COLORES_SERVICIO = [
+    ("urgencia", "#DC2626", "🚨"),
+    ("especialista", "#9333EA", "🩺"),
+    ("revision", "#16A34A", "🔁"),
+    ("otra consulta", "#52525B", "💬"),
+    ("consulta", "#0EA5E9", "🐾"),
+    ("vacuna", "#D97706", "💉"),
+    ("resultado", "#0D9488", "📄"),
+    ("examen", "#0D9488", "🔬"),
+    ("cirug", "#EA580C", "✂️"),
+    ("unas", "#DB2777", "💅"),
+    ("rayos", "#4F46E5", "🩻"),
+    ("certificado", "#475569", "📜"),
+    ("historia", "#0891B2", "📋"),
+    ("producto", "#65A30D", "🛍️"),
+]
+COLOR_OTRO = ("#52525B", "💬")
+MAX_BURBUJAS = 6  # burbujas a la vez en pantalla; las demás esperan su turno
+CLAVES_OCULTAS = ("aviso", "⚠", "servicio")  # datos internos que no van en la burbuja
+
+
+def color_servicio(servicio: str, menu: dict | None = None) -> tuple[str, str]:
+    for s in (menu or {}).get("servicios", []):
+        if s.get("nombre") == servicio and s.get("color"):
+            return s["color"], ""
+    n = normalizar(servicio)
+    for clave, color, emoji in COLORES_SERVICIO:
+        if clave in n:
+            return color, emoji
+    return COLOR_OTRO
+
+
+class Burbuja(ctk.CTkToplevel):
+    """Aviso flotante con los datos de una solicitud. Queda siempre encima de las demás aplicaciones hasta que el
+    personal la agende, la eche para atrás o la cierre."""
+
+    ANCHO = 380
+
+    def __init__(self, app: "App", clave: str, nombre: str, datos: dict, urgente: bool):
+        super().__init__(app.raiz)
+        self.app, self.clave, self.datos = app, clave, datos
+        self.servicio = "Urgencia" if urgente else datos.get("servicio", "Solicitud")
+        color, emoji = color_servicio(self.servicio, app.recepcion.menu)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(fg_color="#101418")
+        marco = ctk.CTkFrame(self, fg_color="#101418", corner_radius=16, border_width=3, border_color=color)
+        marco.pack(fill="both", expand=True)
+
+        # Letrero grande con el tipo de servicio (también sirve para arrastrar la burbuja).
+        letrero = ctk.CTkFrame(marco, fg_color=color, corner_radius=12)
+        letrero.pack(fill="x", padx=6, pady=(6, 0))
+        especialidad = datos.get("Especialidad") or datos.get("especialidad")
+        titulo = self.servicio.upper() + (f"\n{especialidad.upper()}" if especialidad else "")
+        cartel = ctk.CTkLabel(letrero, text=f"{emoji}  {titulo}".strip(), font=fuente(21, "bold"), text_color="white",
+                              justify="left", anchor="w", wraplength=self.ANCHO - 70)
+        cartel.pack(side="left", fill="x", expand=True, padx=14, pady=10)
+        cerrar = ctk.CTkButton(letrero, text="✕", width=30, height=30, corner_radius=15, fg_color="transparent",
+                               hover_color="#00000040", text_color="white", font=fuente(15, "bold"),
+                               command=self.cerrar)
+        cerrar.pack(side="right", padx=(0, 8))
+        for w in (letrero, cartel):
+            w.bind("<ButtonPress-1>", self._tomar)
+            w.bind("<B1-Motion>", self._arrastrar)
+
+        cuerpo = ctk.CTkFrame(marco, fg_color="transparent")
+        cuerpo.pack(fill="x", padx=16, pady=(10, 4))
+        ctk.CTkLabel(cuerpo, text=f"👤 {nombre}", font=fuente(15, "bold"), text_color="white", anchor="w"
+                     ).pack(fill="x")
+        hora = datetime.now().strftime("%H:%M")
+        ctk.CTkLabel(cuerpo, text=f"Recibida a las {hora}", font=fuente(11), text_color="#98A2B3", anchor="w"
+                     ).pack(fill="x", pady=(0, 6))
+        for k, v in datos.items():
+            if any(o in k.lower() for o in CLAVES_OCULTAS) or k == "Especialidad" or not str(v).strip():
+                continue
+            fila = ctk.CTkFrame(cuerpo, fg_color="transparent")
+            fila.pack(fill="x", pady=1)
+            ctk.CTkLabel(fila, text=f"{k.capitalize()}:", font=fuente(12, "bold"), text_color="#D0D5DD", width=110,
+                         anchor="nw", justify="left").pack(side="left", anchor="n")
+            ctk.CTkLabel(fila, text=str(v), font=fuente(12), text_color="white", anchor="w", justify="left",
+                         wraplength=self.ANCHO - 160).pack(side="left", fill="x", expand=True)
+
+        # Agendar: el personal escribe la fecha y la hora y se le confirma al cliente por WhatsApp.
+        agenda = ctk.CTkFrame(marco, fg_color="#1D2939", corner_radius=12)
+        agenda.pack(fill="x", padx=10, pady=(8, 6))
+        ctk.CTkLabel(agenda, text="Agendar cita", font=fuente(12, "bold"), text_color="#D0D5DD").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
+        self.fecha = ctk.CTkEntry(agenda, placeholder_text="Fecha (ej. hoy, mañana, 30/12)", height=34)
+        self.fecha.grid(row=1, column=0, sticky="ew", padx=(10, 4), pady=(0, 6))
+        self.fecha.insert(0, "mañana" if app.recepcion.agenda_llena() else "hoy")
+        self.hora = ctk.CTkEntry(agenda, placeholder_text="Hora (ej. 3:30 pm)", height=34)
+        self.hora.grid(row=1, column=1, sticky="ew", padx=(4, 10), pady=(0, 6))
+        agenda.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(agenda, text="✅  Agendar y avisar al cliente", height=38, corner_radius=10,
+                      font=fuente(13, "bold"), fg_color=color, hover_color=color, text_color="white",
+                      command=self.agendar).grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
+        self.hora.bind("<Return>", lambda _e: self.agendar())
+
+        botones = ctk.CTkFrame(marco, fg_color="transparent")
+        botones.pack(fill="x", padx=10, pady=(0, 10))
+        estilo = dict(height=32, corner_radius=10, font=fuente(12), fg_color="#344054", hover_color="#475467",
+                      text_color="white")
+        ctk.CTkButton(botones, text="💬 Abrir chat", command=self.abrir_chat, **estilo).pack(
+            side="left", expand=True, fill="x", padx=(0, 4))
+        ctk.CTkButton(botones, text="↩ Echar para atrás", command=self.echar_atras, **estilo).pack(
+            side="left", expand=True, fill="x", padx=(4, 0))
+        self.aviso = ctk.CTkLabel(marco, text="", font=fuente(11), text_color="#FDA29B")
+        self.al_frente = True
+        self.bind("<Map>", lambda _e: self.lift())
+
+    def _tomar(self, e):
+        self._desde = (e.x_root - self.winfo_x(), e.y_root - self.winfo_y())
+        self.movida = True
+
+    def _arrastrar(self, e):
+        self.geometry(f"+{e.x_root - self._desde[0]}+{e.y_root - self._desde[1]}")
+
+    def traer_al_frente(self):
+        self.al_frente = True
+        self.deiconify()
+        self.attributes("-topmost", True)
+        self.lift()
+
+    def echar_atras(self):
+        """Deja de estar encima de todo: queda detrás de las demás ventanas (se recupera con "🔔 Solicitudes")."""
+        self.al_frente = False
+        self.attributes("-topmost", False)
+        self.lower()
+        self.app.actualizar_solicitudes()
+
+    def abrir_chat(self):
+        if self.clave in self.app.chats:
+            self.app.raiz.deiconify()
+            self.app.raiz.lift()
+            self.app.abrir(self.clave)
+        self.echar_atras()
+
+    def agendar(self):
+        fecha, hora = self.fecha.get().strip(), self.hora.get().strip()
+        if not hora:
+            self.aviso.configure(text="Escriba la hora de la cita.")
+            self.aviso.pack(pady=(0, 8))
+            self.hora.focus()
+            return
+        if not self.app.confirmar_cita(self.clave, self.servicio, self.datos, fecha or "hoy", hora):
+            self.aviso.configure(text="Esta conversación ya se finalizó: no se pudo avisar al cliente.")
+            self.aviso.pack(pady=(0, 8))
+            return
+        self.cerrar()
+
+    def cerrar(self):
+        self.app.quitar_burbuja(self)
+        self.destroy()
+
+
 class EditorMenu(ctk.CTkToplevel):
     """Ventana para activar el menú de bienvenida y cambiar sus servicios y textos."""
 
     TEXTOS = [
         ("saludo", "Saludo (primer mensaje del día)", 70),
         ("aviso_agenda_llena", "Aviso con \"Agenda de hoy llena\" activado (va después del saludo)", 50),
+        ("confirmacion_cita", "Mensaje al agendar desde la burbuja ({fecha}, {hora}, {servicio}, {mascota})", 50),
         ("encuesta_servicio", "Pregunta de la lista de servicios", 50),
         ("intro_historia", "Mensaje al elegir un servicio con cita", 50),
         ("encuesta_historia", "Pregunta: ¿ya tiene historia clínica? (opciones: Sí / No)", 50),
@@ -3216,11 +3486,12 @@ class EditorMenu(ctk.CTkToplevel):
         menu["minutos_cierre"] = int(self.minutos.get().strip())
         try:  # comprueba que las {variables} de los textos sean válidas
             for clave, _, _ in self.TEXTOS:
-                menu[clave].format(saludo="", nombre="", negocio="", servicio="", mascota="", ayuda="", opcion="")
+                menu[clave].format(saludo="", nombre="", negocio="", servicio="", mascota="", ayuda="", opcion="",
+                                   fecha="", hora="")
         except (KeyError, IndexError, ValueError) as e:
             messagebox.showerror("Texto no válido", f"Hay una {{variable}} que no existe en los textos: {e}\n"
-                                 "Solo se pueden usar {saludo}, {nombre}, {negocio}, {servicio}, {mascota}, {opcion} "
-                                 "y {ayuda}.",
+                                 "Solo se pueden usar {saludo}, {nombre}, {negocio}, {servicio}, {mascota}, {opcion}, "
+                                 "{fecha}, {hora} y {ayuda}.",
                                  parent=self)
             return
         self.menu = menu

@@ -88,7 +88,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -331,6 +331,7 @@ FLUJOS = {
 }
 OPCIONES_HISTORIA = ["Sí, ya tiene historia clínica", "No, sería su primera consulta",
                      "Ya estoy registrado, pero es un nuevo integrante 🐾"]
+OPCION_OTRO_HORARIO = "Otro horario u otro día"
 HISTORIA_INTEGRANTE = "Propietario registrado · nuevo integrante"  # solo se piden la cédula y los datos de la mascota
 CAMPOS_MASCOTA = 6  # los primeros campos de CAMPOS_NUEVO son de la mascota; los demás, del propietario
 OPCIONES_CONTROL = ["Consulta (primera vez)", "Revisión de control (seguimiento)"]
@@ -396,6 +397,10 @@ MENU_INICIAL = {
     "pedir_cedula": "¡Qué bueno tenerles de nuevo! 😊 Para ubicar la historia clínica, ¿nos regala por favor "
                     "el número de *cédula del propietario*?",
     "pedir_paciente": "Muchas gracias. ¿Y cómo se llama su mascota? 🐶🐱",
+    "horarios_disponibles": "📅 Estos son los horarios disponibles para *{servicio}* ({duracion} min), {dia}:",
+    "horario_apartado": "¡Perfecto! Le apartamos *{dia} a las {hora}* ⏳ En un momento nuestro equipo le confirma la cita.",
+    "horario_ocupado": "Ese horario se acaba de ocupar 😕 Estos siguen disponibles:",
+    "horario_no_disponible": "Ese horario no está disponible 😕 Estos son los que tenemos:",
     "pedir_cedula_integrante": "¡Qué alegría que la familia crezca! 🐾 Como usted ya está registrado, solo necesitamos "
                                "el número de *cédula del propietario* para ubicar sus datos.",
     "datos_integrante": "¡Muchas gracias! Ahora unos datos de su *nuevo integrante* para crear su historia clínica. "
@@ -636,12 +641,241 @@ class Resultado:
     datos: dict | None = None  # datos recogidos por el menú: se muestran en la burbuja de aviso
 
 
+# ---------------------------------------------------------------- Agenda de citas
+
+AGENDA = SESION.parent / "agenda.json"  # citas, espacios apartados y bloqueos (se conservan al reiniciar)
+PASO_AGENDA = 15  # minutos de cada casilla de la agenda
+AGENDA_INICIAL = {
+    "inicio": "09:00", "fin": "20:30", "fin_domingo": "19:00", "almuerzo": ["12:00", "13:00"],
+    "max_opciones": 6,  # horarios que se ofrecen al cliente
+    # Duración de cada servicio en minutos (se busca este texto en el nombre del servicio; 0 = no usa la agenda).
+    "duraciones": [["resultado", 0], ["revision", 30], ["consulta general", 50], ["vacuna", 15], ["unas", 15],
+                   ["ecograf", 30], ["examen", 30]],
+    # Hora límite de algunos servicios (p. ej. las vacunas se aplican hasta las 5:00 pm).
+    "limites": [["vacuna", "17:00"]],
+}
+DIAS_SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def a_minutos(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def hora_texto(minutos: int) -> str:
+    """540 -> "9:00 am"; 780 -> "1:00 pm"."""
+    h, m = divmod(minutos, 60)
+    return f"{(h - 1) % 12 + 1}:{m:02d} {'am' if h < 12 else 'pm'}"
+
+
+def dia_texto(fecha, con_fecha: bool = True) -> str:
+    """"hoy", "mañana" o "jueves 31/12"."""
+    hoy = datetime.now().date()
+    base = "hoy" if fecha == hoy else "mañana" if (fecha - hoy).days == 1 else DIAS_SEMANA[fecha.weekday()]
+    if not con_fecha:
+        return base
+    return f"{base}, {DIAS_SEMANA[fecha.weekday()]} {fecha:%d/%m}" if base in ("hoy", "mañana") else \
+        f"{base} {fecha:%d/%m}"
+
+
+def leer_hora(texto: str) -> int | None:
+    """"3:30 pm", "15:30", "3pm", "3.30 p. m." -> minutos desde medianoche. Sin am/pm, 1 a 8 se toman como pm."""
+    t = normalizar(texto).replace(" ", "")
+    m = re.search(r"(\d{1,2})(?:[:.h](\d{2}))?(a\.?m\.?|p\.?m\.?)?", t)
+    if not m:
+        return None
+    h, mi, sufijo = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").replace(".", "")
+    if h > 23 or mi > 59:
+        return None
+    if sufijo == "pm" and h < 12:
+        h += 12
+    elif sufijo == "am" and h == 12:
+        h = 0
+    elif not sufijo and 1 <= h <= 8:
+        h += 12
+    return h * 60 + mi
+
+
+def leer_fecha(texto: str):
+    """"hoy", "mañana", "pasado mañana", "30/12" o "30/12/2026" -> fecha (o None)."""
+    from datetime import date, timedelta
+
+    t = normalizar(texto).strip()
+    hoy = datetime.now().date()
+    if not t or t.startswith("hoy"):
+        return hoy
+    if t.startswith("pasado"):
+        return hoy + timedelta(days=2)
+    if t.startswith("manana"):
+        return hoy + timedelta(days=1)
+    m = re.search(r"(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?", t)
+    if m:
+        anio = int(m.group(3)) if m.group(3) else hoy.year
+        anio += 2000 if anio < 100 else 0
+        try:
+            fecha = date(anio, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None
+        if not m.group(3) and fecha < hoy:  # "05/01" en diciembre es enero del año siguiente
+            fecha = date(anio + 1, fecha.month, fecha.day)
+        return fecha
+    for i, dia in enumerate(DIAS_SEMANA):
+        if t.startswith(normalizar(dia)):
+            return hoy + timedelta(days=(i - hoy.weekday()) % 7 or 7)
+    return None
+
+
+class Agenda:
+    """Agenda de un día por casillas de 15 minutos: citas confirmadas, espacios apartados por clientes desde el
+    menú (pendientes de confirmar) y bloqueos que el personal marca a mano."""
+
+    def __init__(self, config: dict | None = None):
+        self.config = {**AGENDA_INICIAL, **(config or {})}
+        self.al_cambiar = None  # la interfaz pone aquí su función para redibujar la barra
+        try:
+            self.citas: list[dict] = json.loads(AGENDA.read_text(encoding="utf-8")).get("citas", [])
+        except (OSError, ValueError):
+            self.citas = []
+        hace_una_semana = (datetime.now().date().toordinal() - 7)
+        self.citas = [c for c in self.citas if datetime.fromisoformat(c["fecha"]).toordinal() >= hace_una_semana]
+
+    # ---- configuración
+
+    def horario(self, fecha) -> tuple[int, int, tuple[int, int]]:
+        """(apertura, cierre, (inicio almuerzo, fin almuerzo)) en minutos."""
+        fin = self.config["fin_domingo"] if fecha.weekday() == 6 and self.config.get("fin_domingo") else \
+            self.config["fin"]
+        almuerzo = self.config.get("almuerzo") or ["00:00", "00:00"]
+        return a_minutos(self.config["inicio"]), a_minutos(fin), (a_minutos(almuerzo[0]), a_minutos(almuerzo[1]))
+
+    def duracion(self, servicio: dict | None) -> int:
+        """Minutos que ocupa el servicio en la agenda (0 si no se agenda por casillas)."""
+        if not servicio:
+            return 0
+        if "duracion" in servicio:
+            return int(servicio["duracion"] or 0)
+        nombre = normalizar(servicio.get("nombre", ""))
+        return next((int(d) for clave, d in self.config["duraciones"] if normalizar(clave) in nombre), 0)
+
+    def limite(self, servicio: dict | None) -> int | None:
+        """Hora (en minutos) hasta la que debe terminar el servicio, si tiene límite."""
+        if not servicio:
+            return None
+        if servicio.get("hasta"):
+            return a_minutos(servicio["hasta"])
+        nombre = normalizar(servicio.get("nombre", ""))
+        return next((a_minutos(h) for clave, h in self.config.get("limites", []) if normalizar(clave) in nombre), None)
+
+    # ---- consultas
+
+    def del_dia(self, fecha) -> list[dict]:
+        iso = fecha.isoformat()
+        return sorted((c for c in self.citas if c["fecha"] == iso), key=lambda c: c["inicio"])
+
+    def ocupado(self, fecha, inicio: int, fin: int, ignorar: str | None = None) -> bool:
+        return any(c["inicio"] < fin and inicio < c["inicio"] + c["dur"] and c["id"] != ignorar
+                   for c in self.del_dia(fecha))
+
+    def libres(self, fecha, duracion: int, maximo: int | None = None, seguidos: bool = True,
+               hasta: int | None = None) -> list[int]:
+        """Horas de inicio libres para un servicio de `duracion` minutos. Con `seguidos`, no se solapan entre sí
+        (2:00, 2:50…), que es lo que se ofrece al cliente."""
+        abre, cierra, (al_ini, al_fin) = self.horario(fecha)
+        cierra = min(cierra, hasta) if hasta else cierra
+        t = abre
+        if fecha == datetime.now().date():  # hoy: desde dentro de un rato, en una casilla redonda
+            ahora = datetime.now()
+            desde = ahora.hour * 60 + ahora.minute + PASO_AGENDA
+            t = max(t, -(-desde // PASO_AGENDA) * PASO_AGENDA)
+        resultado: list[int] = []
+        while t + duracion <= cierra and (maximo is None or len(resultado) < maximo):
+            choca_almuerzo = t < al_fin and al_ini < t + duracion
+            if not choca_almuerzo and not self.ocupado(fecha, t, t + duracion):
+                resultado.append(t)
+                t += -(-duracion // PASO_AGENDA) * PASO_AGENDA if seguidos else PASO_AGENDA
+            else:
+                t += PASO_AGENDA
+        return resultado
+
+    def esta_libre(self, fecha, inicio: int, duracion: int, hasta: int | None = None) -> bool:
+        """¿Se puede agendar a esa hora? (dentro del horario, fuera del almuerzo y sin chocar con nada)."""
+        abre, cierra, (al_ini, al_fin) = self.horario(fecha)
+        cierra = min(cierra, hasta) if hasta else cierra
+        ahora = datetime.now()
+        if fecha == ahora.date() and inicio < ahora.hour * 60 + ahora.minute:
+            return False
+        return (abre <= inicio and inicio + duracion <= cierra and not (inicio < al_fin and al_ini < inicio + duracion)
+                and not self.ocupado(fecha, inicio, inicio + duracion))
+
+    def proximos_libres(self, duracion: int, saltar_hoy: bool = False,
+                        hasta: int | None = None) -> tuple[object, list[int]]:
+        """El primer día (hoy o los siguientes 6) con horarios libres, y unas horas repartidas a lo largo del día
+        (no solo las primeras de la mañana)."""
+        from datetime import timedelta
+
+        hoy = datetime.now().date()
+        maximo = self.config.get("max_opciones", 6)
+        for i in range(1 if saltar_hoy else 0, 7):
+            fecha = hoy + timedelta(days=i)
+            horas = self.libres(fecha, duracion, hasta=hasta)
+            if horas:
+                if len(horas) > maximo:
+                    horas = [horas[round(k * (len(horas) - 1) / (maximo - 1))] for k in range(maximo)]
+                return fecha, sorted(set(horas))
+        return hoy, []
+
+    # ---- cambios
+
+    def reservar(self, fecha, inicio: int, duracion: int, estado: str, **datos) -> dict:
+        cita = {"id": hashlib.md5(f"{time.time()}{inicio}{datos}".encode()).hexdigest()[:10],
+                "fecha": fecha.isoformat(), "inicio": inicio, "dur": duracion, "estado": estado, **datos}
+        self.citas.append(cita)
+        self.guardar()
+        return cita
+
+    def buscar(self, id_cita: str) -> dict | None:
+        return next((c for c in self.citas if c["id"] == id_cita), None)
+
+    def confirmar(self, id_cita: str, fecha=None, inicio: int | None = None) -> dict | None:
+        cita = self.buscar(id_cita)
+        if cita:
+            cita["estado"] = "confirmada"
+            if fecha is not None:
+                cita["fecha"] = fecha.isoformat()
+            if inicio is not None:
+                cita["inicio"] = inicio
+            self.guardar()
+        return cita
+
+    def quitar(self, id_cita: str):
+        self.citas = [c for c in self.citas if c["id"] != id_cita]
+        self.guardar()
+
+    def liberar_pendientes(self, clave: str):
+        """Suelta los espacios apartados por un cliente que no llegaron a confirmarse."""
+        antes = len(self.citas)
+        self.citas = [c for c in self.citas if not (c.get("clave") == clave and c["estado"] == "pendiente")]
+        if len(self.citas) != antes:
+            self.guardar()
+
+    def guardar(self):
+        try:
+            temporal = AGENDA.with_suffix(".tmp")
+            temporal.write_text(json.dumps({"citas": self.citas}, ensure_ascii=False), encoding="utf-8")
+            os.replace(temporal, AGENDA)
+        except OSError as e:
+            logging.getLogger(__name__).warning("No se pudo guardar la agenda: %s", e)
+        if self.al_cambiar:
+            self.al_cambiar()
+
+
 class Recepcion:
     """Menú automático: saluda al primer mensaje del día, pregunta el servicio y recoge los datos."""
 
     def __init__(self, menu: dict):
         self.menu = menu
         self.nombre_actual = ""
+        self.agenda: Agenda | None = None  # la interfaz la conecta: con ella se ofrecen los horarios libres
         try:
             self.estado: dict[str, dict] = json.loads(ESTADO_RECEPCION.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -683,6 +917,8 @@ class Recepcion:
             return [self.texto(paso, mascota=datos.get("Mascota", "su mascota"))]
         if paso == "historia":
             return [Encuesta(self.texto("encuesta_historia"), OPCIONES_HISTORIA, atras=True).como_texto()]
+        if paso == "horario" and e.get("horarios"):
+            return [Encuesta(e["horarios"]["titulo"], e.get("opciones", []), atras=True).como_texto()]
         if paso == "opcion" and (servicio := self.servicio_actual(e)):
             return [Encuesta(self.pregunta_opciones(servicio), servicio.get("opciones", []), atras=True).como_texto()]
         if paso == "adicional" and (servicio := self.servicio_actual(e)):
@@ -798,6 +1034,8 @@ class Recepcion:
             return self.preguntar_historia(e, antes)
         if paso == "control":
             return self.preguntar_control(e, antes)
+        if paso == "horario" and self.agenda and e.get("horarios"):
+            return self.ofrecer_horarios(e, e["horarios"]["dur"], antes)
         if paso == "opcion" and (servicio := self.servicio_actual(e)):
             return self.preguntar(e, self.pregunta_opciones(servicio), servicio["opciones"], antes)
         e["opciones"] = []
@@ -945,6 +1183,9 @@ class Recepcion:
             e["intentos"] = 0
             return self.continuar_cita(e, servicio, ["¡Muchas gracias! Lo tenemos en cuenta ✅"])
 
+        if paso == "horario":
+            return self.elegir_horario(clave, e, texto)
+
         if paso == "historia":
             if t.startswith("3") or any(p in t for p in ("integrante", "nueva mascota", "mascota nueva",
                                                          "otra mascota", "nuevo miembro", "registrad")):
@@ -1091,17 +1332,76 @@ class Recepcion:
         self.guardar()
         return repetir()
 
-    def finalizar(self, e: dict) -> Resultado:
+    def finalizar(self, e: dict, antes: list | None = None) -> Resultado:
+        # Servicios con duración (consulta, vacunas…): antes de terminar se ofrecen los horarios libres.
+        if self.agenda and "Horario solicitado" not in e["datos"]:
+            duracion = self.agenda.duracion(self.servicio_actual(e))
+            if duracion:
+                return self.ofrecer_horarios(e, duracion, antes)
         e["paso"], e["opciones"] = "libre", []
         self.guardar()
         return Resultado(
-            mensajes=[self.texto("final", servicio=e["datos"].get("servicio", ""))],
+            mensajes=(antes or []) + [self.texto("final", servicio=e["datos"].get("servicio", ""))],
             atender=True, resumen=self.resumir(e["datos"]), datos=dict(e["datos"]),
         )
 
+    def ofrecer_horarios(self, e: dict, duracion: int, antes: list | None = None) -> Resultado:
+        """Lista de horarios libres del primer día con espacio (mañana si la agenda de hoy está llena)."""
+        fecha, horas = self.agenda.proximos_libres(duracion, saltar_hoy=self.agenda_llena(),
+                                                   hasta=self.agenda.limite(self.servicio_actual(e)))
+        if not horas:
+            e["datos"]["Horario solicitado"] = "Sin espacios libres en la agenda (lo coordina el equipo)"
+            return self.finalizar(e, antes)
+        servicio = e["datos"].get("servicio", "")
+        titulo = self.texto("horarios_disponibles", servicio=servicio, duracion=duracion, dia=dia_texto(fecha))
+        e["horarios"] = {"fecha": fecha.isoformat(), "horas": horas, "dur": duracion, "titulo": titulo}
+        e["paso"] = "horario"
+        return self.preguntar(e, titulo, [hora_texto(h) for h in horas] + [OPCION_OTRO_HORARIO], antes)
+
+    def elegir_horario(self, clave: str, e: dict, texto: str) -> Resultado:
+        from datetime import date
+
+        info, t = e.get("horarios") or {}, normalizar(texto).strip()
+        opciones = [hora_texto(h) for h in info.get("horas", [])]
+        numero = re.fullmatch(r"\s*(\d{1,2})\s*", t)
+        elegido = None
+        if numero and 1 <= int(numero.group(1)) <= len(opciones) + 1:
+            elegido = int(numero.group(1)) - 1
+        elif "otro" in t or "otra" in t:
+            elegido = len(opciones)
+        elif (minutos := leer_hora(texto)) is not None:
+            if minutos in info.get("horas", []):
+                elegido = info["horas"].index(minutos)
+            elif self.agenda.esta_libre(date.fromisoformat(info["fecha"]), minutos, info["dur"],
+                                        self.agenda.limite(self.servicio_actual(e))):
+                # Escribió una hora que no estaba en la lista, pero está libre: también sirve.
+                info["horas"].append(minutos)
+                opciones.append(hora_texto(minutos))
+                elegido = len(info["horas"]) - 1
+        if elegido is None:
+            if leer_hora(texto) is not None:  # pidió una hora que no está libre
+                return self.ofrecer_horarios(e, info["dur"], [self.texto("horario_no_disponible")])
+            return self.no_entendido(e, lambda: self.repreguntar(e, [self.menu["opcion_invalida"]]))
+        datos = e["datos"]
+        if elegido == len(opciones):
+            datos["Horario solicitado"] = "Otro horario u otro día (lo coordina el equipo)"
+            return self.finalizar(e)
+        fecha, inicio, duracion = date.fromisoformat(info["fecha"]), info["horas"][elegido], info["dur"]
+        if self.agenda.ocupado(fecha, inicio, inicio + duracion):  # otro cliente lo tomó mientras tanto
+            return self.ofrecer_horarios(e, duracion, [self.texto("horario_ocupado")])
+        cita = self.agenda.reservar(fecha, inicio, duracion, "pendiente", clave=clave,
+                                    servicio=datos.get("servicio", ""), cliente=self.nombre_actual,
+                                    mascota=datos.get("Mascota") or datos.get("paciente") or "")
+        dia, hora = dia_texto(fecha, con_fecha=False), hora_texto(inicio)
+        datos["Horario solicitado"] = f"{dia_texto(fecha)} a las {hora}"
+        datos["_reserva"] = cita["id"]
+        datos["_fecha_txt"] = dia if dia in ("hoy", "mañana") else f"{fecha:%d/%m}"
+        datos["_hora_txt"] = hora
+        return self.finalizar(e, [self.texto("horario_apartado", dia=dia_texto(fecha), hora=hora)])
+
     @staticmethod
     def resumir(datos: dict, titulo: str = "Solicitud recibida por el menú") -> str:
-        lineas = [f"📋 {titulo}"] + [f"{k.capitalize()}: {v}" for k, v in datos.items()]
+        lineas = [f"📋 {titulo}"] + [f"{k.capitalize()}: {v}" for k, v in datos.items() if not k.startswith("_")]
         return "\n".join(lineas)
 
 
@@ -1514,6 +1814,8 @@ class App:
         self.editor: EditorRespuestas | None = None
         self.recepcion = Recepcion(cargar_menu())
         self.recepcion.programar = raiz.after
+        self.agenda = Agenda(self.recepcion.menu.get("agenda"))
+        self.recepcion.agenda = self.agenda
         self.editor_menu: EditorMenu | None = None
         self.envios: queue.Queue = queue.Queue()  # mensajes automáticos del menú, se envían en orden
         self.cola_ia: queue.Queue = queue.Queue()  # borradores pendientes de redactar con Gemini
@@ -1529,6 +1831,10 @@ class App:
 
         self._crear_lateral()
         self._crear_conversacion()
+        # Agenda del día, como una barra debajo del chat.
+        self.barra_agenda = BarraAgenda(raiz, self)
+        self.barra_agenda.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
+        self.agenda.al_cambiar = lambda: self.raiz.after_idle(self.barra_agenda.redibujar)
         self.cambiar_fondo_ventana(self.fondo_ventana.get())
         for clave in [c for c in self.recepcion.estado if c not in self.chats]:
             self.recepcion.cerrar(clave)
@@ -1550,7 +1856,7 @@ class App:
 
     def _crear_lateral(self):
         lateral = ctk.CTkFrame(self.raiz, width=330, corner_radius=0, fg_color=LATERAL)
-        lateral.grid(row=0, column=0, sticky="nsw")
+        lateral.grid(row=0, column=0, rowspan=2, sticky="nsw")
         lateral.grid_propagate(False)
         lateral.grid_rowconfigure(3, weight=1)
         lateral.grid_columnconfigure(0, weight=1)
@@ -1605,10 +1911,10 @@ class App:
         self.burbuja_actual: Burbuja | None = None  # se muestra una sola solicitud a la vez
         self.solicitudes_espera: list[dict] = []  # las demás, en orden de llegada
         self.auto_general.pack(fill="x", pady=(0, 8))
-        self.agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
+        self.interruptor_agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
                                     fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
-        self.agenda.pack(fill="x", pady=(0, 10))
+        self.interruptor_agenda.pack(fill="x", pady=(0, 10))
         estilo_nav = dict(height=38, corner_radius=10, font=fuente(13), fg_color=LATERAL_TARJETA,
                           hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w")
         ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav).pack(fill="x", pady=(0, 6))
@@ -1659,7 +1965,7 @@ class App:
     def _crear_conversacion(self):
         # El chat es una tarjeta redondeada que flota sobre el fondo de vidrio de la ventana.
         zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL)
-        zona.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=12)
+        zona.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=(12, 8))
         zona.grid_rowconfigure(2, weight=1)
         zona.grid_columnconfigure(0, weight=1)
 
@@ -2121,6 +2427,7 @@ class App:
         if clave in self.orden:
             self.orden.remove(clave)
         self.recepcion.cerrar(clave)
+        self.agenda.liberar_pendientes(clave)
         if self.actual == clave:
             self.actual = self.orden[0] if self.orden else None
         self.guardar_chats()
@@ -2149,6 +2456,8 @@ class App:
         """Cada minuto: cierra las conversaciones de días anteriores y pregunta si finaliza a quien ya fue atendido."""
         hoy = datetime.now().date().isoformat()
         self.actualizar_info_menu()  # p. ej. "Agenda de hoy llena" se apaga al empezar otro día
+        if hasattr(self, "barra_agenda"):
+            self.barra_agenda.redibujar()  # las casillas que ya pasaron y la línea de la hora
         viejas = [c for c in self.orden if self.chats[c].fecha != hoy]
         for clave in viejas:
             self.cerrar_chat(clave)
@@ -2293,6 +2602,23 @@ class App:
             self.siguiente_solicitud()
         self.actualizar_solicitudes()
 
+    def anotar_en_agenda(self, clave: str, servicio: str, datos: dict, fecha_txt: str, hora_txt: str, nombre: str,
+                         mascota: str):
+        """La cita agendada desde la burbuja queda en la agenda (confirma el espacio apartado o crea uno nuevo)."""
+        fecha, inicio = leer_fecha(fecha_txt), leer_hora(hora_txt)
+        reserva = self.agenda.buscar(datos.get("_reserva", "")) if datos.get("_reserva") else None
+        if fecha is None or inicio is None:  # p. ej. "el jueves en la tarde": no se puede ubicar en la agenda
+            if reserva:
+                self.agenda.confirmar(reserva["id"])
+            return
+        if reserva:
+            self.agenda.confirmar(reserva["id"], fecha, inicio)
+            return
+        duracion = self.agenda.duracion(next((s for s in self.recepcion.menu["servicios"]
+                                              if s["nombre"] == datos.get("servicio")), None)) or 30
+        self.agenda.reservar(fecha, inicio, duracion, "confirmada", clave=clave, servicio=servicio,
+                             cliente=primer_nombre(nombre), mascota=mascota)
+
     def confirmar_cita(self, clave: str, servicio: str, datos: dict, fecha: str, hora: str) -> bool:
         """Envía al cliente la confirmación de la cita y la deja anotada en la conversación."""
         chat = self.chats.get(clave)
@@ -2308,6 +2634,7 @@ class App:
         self.agregar(chat, Mensaje("negocio", texto, ahora))
         self.agregar(chat, Mensaje("sistema", f"📅 Cita agendada: {servicio} · {fecha} a las {hora}", ahora))
         self.envios.put(("texto", chat.jid, texto))
+        self.anotar_en_agenda(clave, servicio, datos, fecha, hora, chat.nombre, mascota)
         chat.respondido_en, chat.cierre_preguntado = time.time(), False
         self.marcar_atendido(clave)
         self.aviso.configure(text=f"📅 Cita de {chat.nombre} agendada ({fecha}, {hora}) y confirmada por WhatsApp",
@@ -2316,10 +2643,10 @@ class App:
 
     def cambiar_agenda_llena(self):
         """Mientras esté activo (y solo por hoy), el saludo avisa que no hay agenda y ofrece otro día."""
-        self.recepcion.menu["agenda_llena"] = datetime.now().date().isoformat() if self.agenda.get() else ""
+        self.recepcion.menu["agenda_llena"] = datetime.now().date().isoformat() if self.interruptor_agenda.get() else ""
         guardar_menu(self.recepcion.menu)
         self.actualizar_info_menu()
-        if self.agenda.get():
+        if self.interruptor_agenda.get():
             self.aviso.configure(text="📅 Agenda llena: a los clientes nuevos de hoy se les avisa y se les ofrece otro "
                                  "día. Se desactiva solo mañana.", text_color="#FEC84B")
 
@@ -2394,9 +2721,9 @@ class App:
             # p. ej. si se cambió desde la ventana del menú
             self.auto_general.select() if self.recepcion.menu.get("activo") else self.auto_general.deselect()
         llena = self.recepcion.agenda_llena()
-        if bool(self.agenda.get()) != llena:  # al empezar un nuevo día se apaga solo
-            self.agenda.select() if llena else self.agenda.deselect()
-        self.agenda.configure(text="📅 Agenda de hoy LLENA" if llena else "📅 Agenda de hoy llena",
+        if bool(self.interruptor_agenda.get()) != llena:  # al empezar un nuevo día se apaga solo
+            self.interruptor_agenda.select() if llena else self.interruptor_agenda.deselect()
+        self.interruptor_agenda.configure(text="📅 Agenda de hoy LLENA" if llena else "📅 Agenda de hoy llena",
                               text_color="#FEC84B" if llena else LATERAL_TEXTO)
         if self.recepcion.menu.get("activo"):
             n = self.recepcion.en_menu_hoy()
@@ -3213,7 +3540,9 @@ class Burbuja(ctk.CTkToplevel):
         subtitulo = ("Cita con especialista" if especialidad else
                      "Atender de inmediato" if solicitud["urgente"] else "Solicitud de servicio")
         filas = [(k, str(v)) for k, v in self.datos.items()
-                 if not any(o in k.lower() for o in CLAVES_OCULTAS) and k != "Especialidad" and str(v).strip()]
+                 if not any(o in k.lower() for o in CLAVES_OCULTAS) and k != "Especialidad" and str(v).strip()
+                 and not k.startswith("_")]
+        self.agendada = False
         f_valor = tkfont.Font(family="Segoe UI", size=12)
         f_titulo = tkfont.Font(family="Segoe UI", size=21, weight="bold")
         f_dato = tkfont.Font(family="Segoe UI", size=11, weight="bold")
@@ -3292,8 +3621,11 @@ class Burbuja(ctk.CTkToplevel):
                            placeholder_text_color="#667085")
         estilo_caja["bg_color"] = fondo_en(X + 2, y + 2)
         self.fecha = ctk.CTkEntry(self, width=170, placeholder_text="hoy, mañana, 30/12", **estilo_caja)
-        self.fecha.insert(0, "mañana" if app.recepcion.agenda_llena() else "hoy")
+        # Si el cliente eligió un horario de la agenda, ya viene escrito.
+        self.fecha.insert(0, self.datos.get("_fecha_txt") or ("mañana" if app.recepcion.agenda_llena() else "hoy"))
         self.hora = ctk.CTkEntry(self, width=170, placeholder_text="ej. 3:30 pm", **estilo_caja)
+        if self.datos.get("_hora_txt"):
+            self.hora.insert(0, self.datos["_hora_txt"])
         self.fecha.place(x=X, y=y)
         self.hora.place(x=X + 182, y=y)
         self.hora.bind("<Return>", lambda _e: self.agendar())
@@ -3385,9 +3717,14 @@ class Burbuja(ctk.CTkToplevel):
         if not self.app.confirmar_cita(self.clave, self.servicio, self.datos, fecha or "hoy", hora):
             self.lienzo.itemconfigure(self.aviso, text="⚠ La conversación ya se finalizó")
             return
+        self.agendada = True
         self.cerrar()
 
     def cerrar(self):
+        if not self.agendada and self.datos.get("_reserva"):  # cerrada sin agendar: el espacio queda libre
+            cita = self.app.agenda.buscar(self.datos["_reserva"])
+            if cita and cita["estado"] == "pendiente":
+                self.app.agenda.quitar(cita["id"])
         self.destroy()
         self.app.siguiente_solicitud()
 
@@ -3490,6 +3827,203 @@ def dibujar_emblema(tam: int, color: str) -> Image.Image:
     return base.resize((tam, tam), Image.LANCZOS)
 
 
+class BarraAgenda(ctk.CTkFrame):
+    """Agenda del día como una barra, abajo en la ventana: cada casilla son 15 minutos. Clic (o arrastrar) en una
+    casilla libre la marca ocupada; clic en una ocupada a mano la libera; clic en una cita muestra sus opciones."""
+
+    LIBRE, LIBRE_PASADA, BLOQUEO, ALMUERZO = "#1B2B45", "#0F1828", "#475467", "#3B2F12"
+
+    def __init__(self, padre, app: "App"):
+        super().__init__(padre, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL)
+        self.app = app
+        self.fecha = datetime.now().date()
+        self.casillas: list[tuple[int, int, int]] = []  # (x0, x1, minuto de inicio)
+        self._modo_arrastre: str | None = None
+        arriba = ctk.CTkFrame(self, fg_color="transparent")
+        arriba.pack(fill="x", padx=14, pady=(8, 0))
+        ctk.CTkLabel(arriba, text="📅  Agenda de consultas", font=fuente(13, "bold"), text_color=TEXTO).pack(side="left")
+        estilo = dict(width=28, height=26, corner_radius=13, font=fuente(12, "bold"), fg_color=PANEL,
+                      hover_color=RELLENO_HOVER, text_color=TEXTO)
+        ctk.CTkButton(arriba, text="‹", command=lambda: self.mover_dia(-1), **estilo).pack(side="left", padx=(12, 4))
+        self.etiqueta_dia = ctk.CTkLabel(arriba, text="", font=fuente(12, "bold"), text_color=ACENTO, width=170)
+        self.etiqueta_dia.pack(side="left")
+        ctk.CTkButton(arriba, text="›", command=lambda: self.mover_dia(1), **estilo).pack(side="left", padx=4)
+        ctk.CTkButton(arriba, text="Hoy", command=self.ir_a_hoy, **{**estilo, "width": 46}).pack(side="left", padx=4)
+        self.conteo = ctk.CTkLabel(arriba, text="", font=fuente(11), text_color=TEXTO_SUAVE)
+        self.conteo.pack(side="right")
+        self.info = ctk.CTkLabel(self, text="", font=fuente(11), text_color=TEXTO_SUAVE, anchor="w", height=18)
+        self.info.pack(fill="x", padx=16)
+        self.lienzo = tk.Canvas(self, height=56, bg=FONDO_CHAT, highlightthickness=0, bd=0)
+        self.lienzo.pack(fill="x", padx=14, pady=(0, 10))
+        self.lienzo.bind("<Configure>", lambda _e: self.redibujar())
+        self.lienzo.bind("<Motion>", self._al_mover)
+        self.lienzo.bind("<Leave>", lambda _e: self.info.configure(text=self._ayuda()))
+        self.lienzo.bind("<ButtonPress-1>", self._al_presionar)
+        self.lienzo.bind("<B1-Motion>", self._al_arrastrar)
+        self.lienzo.bind("<ButtonRelease-1>", lambda _e: setattr(self, "_modo_arrastre", None))
+        self.info.configure(text=self._ayuda())
+
+    @staticmethod
+    def _ayuda() -> str:
+        return "Clic o arrastre sobre casillas libres para marcarlas ocupadas · clic en una cita para ver sus opciones"
+
+    # ---- navegación
+
+    def mover_dia(self, dias: int):
+        from datetime import timedelta
+
+        self.fecha = max(datetime.now().date(), self.fecha + timedelta(days=dias))
+        self.redibujar()
+
+    def ir_a_hoy(self):
+        self.fecha = datetime.now().date()
+        self.redibujar()
+
+    # ---- dibujo
+
+    def estado_en(self, minuto: int) -> tuple[str, dict | None]:
+        abre, cierra, (al_ini, al_fin) = self.app.agenda.horario(self.fecha)
+        cita = next((c for c in self.app.agenda.del_dia(self.fecha) if c["inicio"] <= minuto < c["inicio"] + c["dur"]),
+                    None)
+        if cita:
+            return cita["estado"], cita
+        if al_ini <= minuto < al_fin:
+            return "almuerzo", None
+        ahora = datetime.now()
+        if self.fecha == ahora.date() and minuto + PASO_AGENDA <= ahora.hour * 60 + ahora.minute:
+            return "pasada", None
+        return "libre", None
+
+    def redibujar(self):
+        if not self.winfo_exists():
+            return
+        agenda, lienzo = self.app.agenda, self.lienzo
+        hoy = datetime.now().date()
+        if self.fecha < hoy:
+            self.fecha = hoy
+        self.etiqueta_dia.configure(text=dia_texto(self.fecha).capitalize())
+        lienzo.delete("all")
+        abre, cierra, (al_ini, al_fin) = agenda.horario(self.fecha)
+        n = max(1, (cierra - abre) // PASO_AGENDA)
+        ancho = max(lienzo.winfo_width(), 300)
+        paso = ancho / n
+        arriba, abajo = 18, 54
+        self.casillas = []
+        # 1) Casillas de fondo: libres, ya pasadas y almuerzo.
+        for i in range(n):
+            minuto = abre + i * PASO_AGENDA
+            x0, x1 = round(i * paso), round((i + 1) * paso) - 1
+            self.casillas.append((x0, x1, minuto))
+            estado, cita = self.estado_en(minuto)
+            relleno = {"almuerzo": self.ALMUERZO, "pasada": self.LIBRE_PASADA}.get(estado, self.LIBRE)
+            lienzo.create_rectangle(x0, arriba, x1, abajo, fill=relleno, width=0)
+        # 2) Cada cita (o bloqueo) como un solo bloque, con el nombre de la mascota encima.
+        for cita in agenda.del_dia(self.fecha):
+            ini = max(cita["inicio"], abre)
+            fin = min(cita["inicio"] + cita["dur"], cierra)
+            if fin <= ini:
+                continue
+            x0 = round((ini - abre) / PASO_AGENDA * paso)
+            x1 = round((fin - abre) / PASO_AGENDA * paso) - 1
+            if cita["estado"] == "bloqueo":
+                lienzo.create_rectangle(x0, arriba, x1, abajo, fill=self.BLOQUEO, width=0)
+                continue
+            color = color_servicio(cita.get("servicio", ""), self.app.recepcion.menu)[0]
+            pendiente = cita["estado"] == "pendiente"
+            lienzo.create_rectangle(x0 + 1, arriba, x1 - 1, abajo, width=2, outline=mezclar(color, "#FFFFFF", 0.35),
+                                    fill=mezclar(color, FONDO_CHAT, 0.6) if pendiente else color)
+            if x1 - x0 > 30:
+                nombre = cita.get("mascota") or cita.get("cliente") or cita.get("servicio", "")
+                lienzo.create_text((x0 + x1) / 2, (arriba + abajo) / 2, text=("⏳ " if pendiente else "") + nombre,
+                                   font=("Segoe UI", 9, "bold"), fill="white", width=x1 - x0 - 6)
+        # 3) Rótulos de las horas.
+        for x0, _x1, minuto in self.casillas:
+            if minuto % 60 == 0:
+                h = minuto // 60
+                lienzo.create_text(x0 + 1, 8, text=f"{(h - 1) % 12 + 1}{'am' if h < 12 else 'pm'}",
+                                   font=("Segoe UI", 8), fill=TEXTO_SUAVE, anchor="w")
+                lienzo.create_line(x0, 14, x0, arriba, fill="#2B3B55")
+        if al_fin > al_ini and abre <= al_ini < cierra:
+            x = (al_ini - abre) / PASO_AGENDA * paso
+            lienzo.create_text(x + (al_fin - al_ini) / PASO_AGENDA * paso / 2, (arriba + abajo) / 2, text="Almuerzo",
+                               font=("Segoe UI", 8, "bold"), fill="#FEC84B")
+        if self.fecha == hoy:  # línea de la hora actual
+            ahora = datetime.now().hour * 60 + datetime.now().minute
+            if abre <= ahora <= cierra:
+                x = (ahora - abre) / PASO_AGENDA * paso
+                lienzo.create_line(x, 12, x, abajo + 2, fill="#F97066", width=2)
+        # Cuántos espacios quedan para cada duración.
+        partes = []
+        for etiqueta, minutos in (("Consulta 50'", 50), ("30'", 30), ("15'", 15)):
+            partes.append(f"{etiqueta}: {len(agenda.libres(self.fecha, minutos))}")
+        self.conteo.configure(text="Libres  ·  " + "  ·  ".join(partes))
+
+    # ---- interacción
+
+    def _minuto_en(self, x: int) -> int | None:
+        return next((m for x0, x1, m in self.casillas if x0 <= x <= x1 + 1), None)
+
+    def _al_mover(self, e):
+        minuto = self._minuto_en(e.x)
+        if minuto is None:
+            return
+        estado, cita = self.estado_en(minuto)
+        hora = hora_texto(minuto)
+        if cita:
+            rango = f"{hora_texto(cita['inicio'])} – {hora_texto(cita['inicio'] + cita['dur'])}"
+            if estado == "bloqueo":
+                texto = f"{rango} · Ocupado (marcado a mano) — clic para liberar"
+            else:
+                quien = " · ".join(x for x in (cita.get("cliente"), cita.get("mascota")) if x)
+                tipo = "⏳ apartado por el cliente, falta confirmar" if estado == "pendiente" else "✅ confirmada"
+                texto = f"{rango} · {cita.get('servicio', '')} · {quien} · {tipo} — clic para opciones"
+        else:
+            texto = {"almuerzo": f"{hora} · Almuerzo", "pasada": f"{hora} · ya pasó"}.get(
+                estado, f"{hora} · libre — clic para marcar ocupado")
+        self.info.configure(text=texto)
+
+    def _al_presionar(self, e):
+        minuto = self._minuto_en(e.x)
+        if minuto is None:
+            return
+        estado, cita = self.estado_en(minuto)
+        if estado == "libre":
+            self._modo_arrastre = "bloquear"
+            self._aplicar(minuto)
+        elif estado == "bloqueo":
+            self._modo_arrastre = "liberar"
+            self._aplicar(minuto)
+        elif cita:
+            self._menu_cita(e, cita)
+
+    def _al_arrastrar(self, e):
+        minuto = self._minuto_en(e.x)
+        if minuto is not None and self._modo_arrastre:
+            self._aplicar(minuto)
+
+    def _aplicar(self, minuto: int):
+        estado, cita = self.estado_en(minuto)
+        if self._modo_arrastre == "bloquear" and estado == "libre":
+            self.app.agenda.reservar(self.fecha, minuto, PASO_AGENDA, "bloqueo", servicio="Ocupado")
+        elif self._modo_arrastre == "liberar" and estado == "bloqueo" and cita:
+            self.app.agenda.quitar(cita["id"])
+
+    def _menu_cita(self, e, cita: dict):
+        menu = tk.Menu(self, tearoff=0)
+        clave = cita.get("clave")
+        if clave and clave in self.app.chats:
+            menu.add_command(label=f"💬  Abrir el chat de {cita.get('cliente') or 'este cliente'}",
+                             command=lambda: self.app.abrir(clave))
+        menu.add_command(label="🗑  Liberar este espacio", command=lambda: self._liberar(cita))
+        menu.tk_popup(e.x_root, e.y_root)
+
+    def _liberar(self, cita: dict):
+        quien = cita.get("mascota") or cita.get("cliente") or "esta cita"
+        if messagebox.askyesno("Liberar espacio", f"¿Liberar el espacio de {quien} "
+                               f"({hora_texto(cita['inicio'])})?\n\nNo se le avisa nada al cliente."):
+            self.app.agenda.quitar(cita["id"])
+
+
 class EditorMenu(ctk.CTkToplevel):
     """Ventana para activar el menú de bienvenida y cambiar sus servicios y textos."""
 
@@ -3507,6 +4041,10 @@ class EditorMenu(ctk.CTkToplevel):
         ("pregunta_control", "¿Primera vez o revisión de control? ({opcion} = especialidad elegida)", 50),
         ("pista_volver", "Recordatorio de cómo volver atrás (tras elegir un servicio sin lista)", 50),
         ("datos_nuevo", "Si es nuevo: mensaje antes de pedir los datos", 70),
+        ("horarios_disponibles", "Agenda: horarios libres ({servicio}, {duracion} = minutos, {dia})", 50),
+        ("horario_apartado", "Agenda: el cliente eligió un horario ({dia}, {hora})", 50),
+        ("horario_ocupado", "Agenda: el horario elegido ya se ocupó", 40),
+        ("horario_no_disponible", "Agenda: el cliente pidió una hora que no está libre", 40),
         ("pedir_cedula_integrante", "Nuevo integrante (propietario registrado): pedir la cédula", 50),
         ("datos_integrante", "Nuevo integrante: antes de los datos de la mascota", 50),
         ("nuevo_mascota", "Paciente nuevo · nombre de la mascota", 40),
@@ -3711,11 +4249,11 @@ class EditorMenu(ctk.CTkToplevel):
         try:  # comprueba que las {variables} de los textos sean válidas
             for clave, _, _ in self.TEXTOS:
                 menu[clave].format(saludo="", nombre="", negocio="", servicio="", mascota="", ayuda="", opcion="",
-                                   fecha="", hora="")
+                                   fecha="", hora="", dia="", duracion="")
         except (KeyError, IndexError, ValueError) as e:
             messagebox.showerror("Texto no válido", f"Hay una {{variable}} que no existe en los textos: {e}\n"
                                  "Solo se pueden usar {saludo}, {nombre}, {negocio}, {servicio}, {mascota}, {opcion}, "
-                                 "{fecha}, {hora} y {ayuda}.",
+                                 "{fecha}, {hora}, {dia}, {duracion} y {ayuda}.",
                                  parent=self)
             return
         self.menu = menu

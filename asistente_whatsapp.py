@@ -88,7 +88,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -2243,14 +2243,18 @@ class App:
         self.actualizar_solicitudes()
 
     def acomodar_burbuja(self):
-        """Pone la burbuja en la esquina inferior derecha de la pantalla."""
+        """Pone la burbuja en la esquina superior derecha de la pantalla, siempre visible y encima de todo.
+        (Antes se usaba su ancho antes de dibujarse, que vale 1 píxel, y quedaba fuera de la pantalla.)"""
         b = self.burbuja_actual
         if b is None:
             return
-        b.update_idletasks()
-        x = self.raiz.winfo_screenwidth() - b.winfo_width() - 8
-        y = self.raiz.winfo_screenheight() - b.winfo_height() - 48
-        b.geometry(f"+{max(0, x)}+{max(0, y)}")
+        ancho, _alto = b.tam_px
+        x = max(0, self.raiz.winfo_screenwidth() - ancho - 12)
+        # wm_geometry directo: la posición va en píxeles reales (CustomTkinter la escalaría con el zoom).
+        tk.Wm.wm_geometry(b, f"+{x}+12")
+        b.deiconify()
+        b.attributes("-topmost", True)
+        b.lift()
 
     def actualizar_solicitudes(self):
         actual = self.burbuja_actual if self.burbuja_actual is not None and self.burbuja_actual.winfo_exists() else None
@@ -3198,6 +3202,7 @@ class Burbuja(ctk.CTkToplevel):
         alto = M + 24 + 24 + 14 + 40 * lineas_titulo + 8 + 12 + 34 + alto_filas + 14 + 14 + 48 + 14 + 50 + 22 + M
         alto = max(alto, 360)
         self.geometry(f"{W}x{alto}")
+        self.tam_px = (px(W), px(alto))  # tamaño real en pantalla (se conoce antes de que Windows la dibuje)
 
         # Emblema circular con la huella de la app, a la izquierda (se funde con el panel).
         centro_emblema = (M + 108, M + 40 + 88)
@@ -3294,7 +3299,7 @@ class Burbuja(ctk.CTkToplevel):
         self.movida = True
 
     def _arrastrar(self, e):
-        self.geometry(f"+{e.x_root - self._desde[0]}+{e.y_root - self._desde[1]}")
+        tk.Wm.wm_geometry(self, f"+{e.x_root - self._desde[0]}+{e.y_root - self._desde[1]}")
 
     def traer_al_frente(self):
         self.al_frente = True

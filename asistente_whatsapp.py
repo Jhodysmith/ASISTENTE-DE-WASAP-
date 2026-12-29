@@ -89,7 +89,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -202,23 +202,25 @@ TEMAS = {
         LATERAL_TARJETA="#071426", LATERAL_ELEGIDO="#103B60", LATERAL_TEXTO="#EAF7FF", LATERAL_SUAVE="#8CA9BC",
         LATERAL_ACENTO="#00D9FF",
         ACTIVO_FONDO="#0A3D6B", ACTIVO_HOVER="#0E4C84", ACTIVO_TEXTO="#55EFFF",
-        FIN_FONDO="#03382C", FIN_HOVER="#04513F", FIN_BRILLO="#7CFFD6", BORDE_EDITOR="#0B5F86", INTERRUPTOR="#33505C",
+        FIN_FONDO="#03382C", FIN_HOVER="#04513F", FIN_BRILLO="#7CFFD6", FIN_TEXTO="#EAF7FF", BORDE_EDITOR="#0B5F86",
+        INTERRUPTOR="#33505C", BOTON="#071426", BOTON_HOVER="#0A2340", BOTON_TEXTO="#EAF7FF",
         AG_PISTA="#050F1E", AG_LIBRE="#0A2340", AG_PASADA="#06111F", AG_BLOQUEO="#3A4A5E", AG_ALMUERZO="#81520A",
         AG_ALMUERZO_TEXTO="#FFD48A", AG_CITA="#075A75", AG_SEPARADO="#2A3F8F", AG_LINEA="#1B3B60",
     ),
-    "claro": dict(
-        FONDO="#F3F7FC", PANEL="#FFFFFF", PANEL_2="#EDF3FA", SELECCION="#DCEBFB", FONDO_CHAT="#F6F9FD",
-        NEON="#2F80ED", ACENTO="#0086C9", CIAN_LUZ="#00A3D9", NEON_SUAVE="#CBDAEA",
-        RELLENO="#1F6FD1", RELLENO_HOVER="#185BB0",
-        BURBUJA_CLIENTE="#FFFFFF", BURBUJA_NEGOCIO="#DDF6EF", BORDE_CLIENTE="#C7D6E6", BORDE_NEGOCIO="#86D5C3",
-        VERDE="#039E74", AMARILLO="#C77A00", ROJO="#E0244A", TEXTO="#0D1F33", TEXTO_SUAVE="#5A6F84", BORDE="#CBDAEA",
-        LATERAL="#E9F0F8",
-        LATERAL_TARJETA="#DDE7F3", LATERAL_ELEGIDO="#CFE2F8", LATERAL_TEXTO="#0D1F33", LATERAL_SUAVE="#5A6F84",
-        LATERAL_ACENTO="#0077B6",
-        ACTIVO_FONDO="#DCEBFB", ACTIVO_HOVER="#CBE1F9", ACTIVO_TEXTO="#0B5CAD",
-        FIN_FONDO="#E3F7F0", FIN_HOVER="#CDEFE3", FIN_BRILLO="#00B386", BORDE_EDITOR="#9CC9E6", INTERRUPTOR="#B9C7D6",
-        AG_PISTA="#EEF3F9", AG_LIBRE="#E1EAF5", AG_PASADA="#F2F5F9", AG_BLOQUEO="#AEBBCB", AG_ALMUERZO="#F7DDAE",
-        AG_ALMUERZO_TEXTO="#8A5300", AG_CITA="#0B86AD", AG_SEPARADO="#6D7FD8", AG_LINEA="#C6D5E6",
+    "claro": dict(  # blanco mate: grises cálidos suaves, paneles blancos con bordes definidos y acentos firmes
+        FONDO="#E8EBEF", PANEL="#FFFFFF", PANEL_2="#EEF1F5", SELECCION="#DCE7F6", FONDO_CHAT="#EDF0F3",
+        NEON="#1565D8", ACENTO="#0067B0", CIAN_LUZ="#0088C2", NEON_SUAVE="#C5CED9",
+        RELLENO="#1565D8", RELLENO_HOVER="#0F52B5",
+        BURBUJA_CLIENTE="#FFFFFF", BURBUJA_NEGOCIO="#D4F1E6", BORDE_CLIENTE="#C8D1DC", BORDE_NEGOCIO="#7FC9B2",
+        VERDE="#04A177", AMARILLO="#B86E00", ROJO="#D61F45", TEXTO="#0B1726", TEXTO_SUAVE="#48596C", BORDE="#C5CED9",
+        LATERAL="#E1E5EA",
+        LATERAL_TARJETA="#D6DCE4", LATERAL_ELEGIDO="#FFFFFF", LATERAL_TEXTO="#0B1726", LATERAL_SUAVE="#48596C",
+        LATERAL_ACENTO="#0067B0",
+        ACTIVO_FONDO="#1565D8", ACTIVO_HOVER="#0F52B5", ACTIVO_TEXTO="#FFFFFF",
+        FIN_FONDO="#04A177", FIN_HOVER="#03875F", FIN_BRILLO="#026B4B", FIN_TEXTO="#FFFFFF", BORDE_EDITOR="#B7C4D2",
+        INTERRUPTOR="#AAB6C4", BOTON="#F4F6F9", BOTON_HOVER="#E2E8F0", BOTON_TEXTO="#0B1726",
+        AG_PISTA="#F2F4F7", AG_LIBRE="#DBE2EA", AG_PASADA="#ECEFF3", AG_BLOQUEO="#97A6B7", AG_ALMUERZO="#F0C46E",
+        AG_ALMUERZO_TEXTO="#5E3A00", AG_CITA="#0A7EA4", AG_SEPARADO="#5468D4", AG_LINEA="#C1CAD5",
     ),
 }
 TEMA = "oscuro"
@@ -2128,8 +2130,8 @@ class App:
         self.interruptor_tema.pack(fill="x", pady=(0, 10))
         if TEMA == "oscuro":
             self.interruptor_tema.select()
-        estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=PANEL,
-                          hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w", border_width=1,
+        estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=BOTON,
+                          hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, anchor="w", border_width=1,
                           border_color=NEON_SUAVE)
         brillo_neon(ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav)).pack(fill="x", pady=(0, 6))
         brillo_neon(ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 10))
@@ -2231,8 +2233,8 @@ class App:
         self.notas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self.notas.bind("<Return>", lambda _e: self.regenerar())
 
-        estilo_secundario = dict(height=38, corner_radius=19, font=fuente(13), fg_color=PANEL,
-                                 hover_color=SELECCION, text_color=TEXTO, border_width=1, border_color=NEON_SUAVE)
+        estilo_secundario = dict(height=38, corner_radius=19, font=fuente(13), fg_color=BOTON,
+                                 hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, border_width=1, border_color=NEON_SUAVE)
         self.btn_imagen = ctk.CTkButton(controles, text="📎 Imagen", width=96, command=self.enviar_imagen_manual,
                                         **estilo_secundario)
         self.btn_imagen.grid(row=0, column=1, padx=3)
@@ -2247,6 +2249,7 @@ class App:
         self.btn_enviar = ctk.CTkButton(
             controles, text="Enviar  ➤", width=118, height=38, corner_radius=19, font=fuente(13, "bold"),
             fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=2, border_color=NEON, command=self.enviar,
+            text_color="white",
         )
         self.btn_enviar.grid(row=0, column=5, padx=(6, 0))
 
@@ -3395,8 +3398,8 @@ class App:
         for etiqueta, manual in (("🤖  Automático", False), ("⚡  Manual", True)):
             activo = chat.manual == manual
             boton = ctk.CTkButton(acciones, text=etiqueta, width=118, height=38, corner_radius=19,
-                                  font=fuente(12, "bold"), fg_color=ACTIVO_FONDO if activo else PANEL,
-                                  hover_color=ACTIVO_HOVER if activo else PANEL_2, border_width=1,
+                                  font=fuente(12, "bold"), fg_color=ACTIVO_FONDO if activo else BOTON,
+                                  hover_color=ACTIVO_HOVER if activo else BOTON_HOVER, border_width=1,
                                   border_color=ACENTO if activo else NEON_SUAVE,
                                   text_color=ACTIVO_TEXTO if activo else TEXTO_SUAVE,
                                   command=None if activo else self.cambiar_modo)
@@ -3404,11 +3407,11 @@ class App:
             if not activo:
                 brillo_neon(boton)
         brillo_neon(ctk.CTkButton(acciones, text="❔  Preguntar si finaliza", command=self.preguntar_cierre, width=170,
-                                  height=38, corner_radius=19, font=fuente(12), fg_color=PANEL, hover_color=PANEL_2,
-                                  text_color=TEXTO, border_width=1, border_color=NEON_SUAVE)).pack(side="left", padx=(4, 8))
+                                  height=38, corner_radius=19, font=fuente(12), fg_color=BOTON, hover_color=BOTON_HOVER,
+                                  text_color=BOTON_TEXTO, border_width=1, border_color=NEON_SUAVE)).pack(side="left", padx=(4, 8))
         brillo_neon(ctk.CTkButton(acciones, text="✔  Finalizar", command=self.finalizar_conversacion, width=118,
                                   height=38, corner_radius=19, font=fuente(12, "bold"), fg_color=FIN_FONDO,
-                                  hover_color=FIN_HOVER, border_width=1, border_color=VERDE, text_color=TEXTO),
+                                  hover_color=FIN_HOVER, border_width=1, border_color=VERDE, text_color=FIN_TEXTO),
                     normal=VERDE, activo=FIN_BRILLO).pack(side="left")
 
     def burbuja(self, fila: int, m: Mensaje):
@@ -4133,11 +4136,11 @@ class DialogoCita(ctk.CTkToplevel):
                       fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=2, border_color=NEON,
                       command=self.guardar).pack(side="right")
         ctk.CTkButton(botones, text="Cancelar", width=100, height=38, corner_radius=19, font=fuente(13),
-                      fg_color=PANEL, hover_color=SELECCION, border_width=1, border_color=NEON_SUAVE,
+                      fg_color=BOTON, hover_color=BOTON_HOVER, border_width=1, border_color=NEON_SUAVE,
                       command=self.destroy).pack(side="right", padx=8)
         if not cita or cita.get("separado"):
             brillo_neon(ctk.CTkButton(botones, text="📌  Solo separar", width=130, height=38, corner_radius=19,
-                                      font=fuente(13), fg_color=PANEL, hover_color=SELECCION, text_color=TEXTO,
+                                      font=fuente(13), fg_color=BOTON, hover_color=BOTON_HOVER, text_color=BOTON_TEXTO,
                                       border_width=1, border_color=NEON_SUAVE, command=self.solo_separar)).pack(
                 side="right", padx=(0, 8))
         if cita:
@@ -4554,8 +4557,8 @@ class BarraAgenda(ctk.CTkFrame):
         arriba = ctk.CTkFrame(self, fg_color="transparent")
         arriba.pack(fill="x", padx=14, pady=(8, 0))
         ctk.CTkLabel(arriba, text="📅  Agenda de consultas", font=fuente(13, "bold"), text_color=TEXTO).pack(side="left")
-        estilo = dict(width=30, height=28, corner_radius=14, font=fuente(12, "bold"), fg_color=PANEL_2,
-                      hover_color=SELECCION, text_color=TEXTO, border_width=1, border_color=NEON_SUAVE)
+        estilo = dict(width=30, height=28, corner_radius=14, font=fuente(12, "bold"), fg_color=BOTON,
+                      hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, border_width=1, border_color=NEON_SUAVE)
         brillo_neon(ctk.CTkButton(arriba, text="‹", command=lambda: self.mover_dia(-1), **estilo)).pack(
             side="left", padx=(12, 4))
         self.etiqueta_dia = ctk.CTkLabel(arriba, text="", font=fuente(12, "bold"), text_color=ACENTO, width=170)

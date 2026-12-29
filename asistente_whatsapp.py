@@ -29,6 +29,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import tkinter as tk
 import unicodedata
@@ -59,6 +60,7 @@ logging.getLogger("neonize.utils.log").setLevel(logging.INFO)
 SESION = Path(os.environ.get("LOCALAPPDATA", CARPETA)) / "AsistenteWhatsApp" / "whatsapp_sesion.sqlite3"
 SESION.parent.mkdir(parents=True, exist_ok=True)
 FOTOS = SESION.parent / "fotos"  # fotos de perfil de los clientes (solo en este computador)
+AUDIOS = SESION.parent / "audios"  # notas de voz recibidas (solo en este computador; se borran a los 30 días)
 MAX_HISTORIAL = 20  # mensajes recientes de cada chat que se envían a Gemini como contexto
 MENSAJES_VISIBLES = 30  # mensajes que se dibujan al abrir un chat (los anteriores, con "Ver mensajes anteriores")
 MAX_TARJETAS = 80  # chats que se muestran en la lista (los demás, con la búsqueda)
@@ -90,7 +92,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.4"
+VERSION = "1.9.5"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -451,6 +453,8 @@ MENU_INICIAL = {
     "volver_atras": "¡Claro que sí! Regresemos ↩️",
     "pregunta_control": "¿La cita de *{opcion}* es una consulta de primera vez o una revisión de control (seguimiento)? 🩺",
     "pista_volver": "↩️ _Si se equivocó de opción, escriba *0* para volver atrás._",
+    "seguir_menu": "Recibimos su archivo 🙏 Para poder atenderle, por favor siga el paso a paso del menú "
+                   "respondiendo con un *mensaje de texto* 😊",
     "datos_nuevo": "¡Bienvenidos! Será un gusto conocerles y atender a su mascota por primera vez 💚\n\n"
                    "Tan amable nos regala unos datos para crear la historia clínica y agendar la cita. "
                    "Le iré preguntando uno por uno, es muy rápido 😊",
@@ -1060,6 +1064,13 @@ class Recepcion:
                 return self.repreguntar(e, [self.texto("volver_atras")])
             if e["paso"] not in ("servicio", "cierre"):  # sin pasos guardados (p. ej. de antes de actualizar)
                 return self.volver_al_menu(e, "volver_atras")
+        if e and e["fecha"] == datetime.now().date().isoformat() and e["paso"] not in ("libre", "cierre") and (
+                medio := MULTIMEDIA.match(texto.strip())):
+            if not medio.group(2).strip():
+                # Imagen, sticker o audio sin texto en medio del menú: no es el dato que se pedía.
+                self.nombre_actual = primer_nombre(nombre)
+                return self.no_entendido(e, lambda: self.repreguntar(e, [self.texto("seguir_menu")]))
+            texto = medio.group(2).strip()  # imagen con texto: el texto sí puede ser la respuesta
         previo = (e["paso"], dict(e["datos"])) if e else None
         resultado = self._procesar(clave, nombre, texto)
         if previo and self.estado.get(clave) is e and e["paso"] != previo[0] and previo[0] not in ("libre", "cierre"):
@@ -1495,6 +1506,21 @@ class Redactor:
         return texto
 
 
+def transcribir_audio(redactor: "Redactor", audio: bytes, tipo: str) -> str:
+    """Convierte una nota de voz en texto con Gemini. Los números se escriben con cifras para que el menú los lea."""
+    respuesta = redactor.cliente.models.generate_content(
+        model=redactor.modelo,
+        contents=[types.Part.from_bytes(data=audio, mime_type=tipo),
+                  "Transcribe exactamente lo que dice esta nota de voz de un cliente de una clínica veterinaria. "
+                  "Escribe los números con cifras (por ejemplo \"tres\" → 3, una cédula dictada → 1023456789). "
+                  "Devuelve solo el texto transcrito, sin comillas ni comentarios. "
+                  "Si no se entiende nada, responde exactamente: [inaudible]"],
+        config=types.GenerateContentConfig(temperature=0),
+    )
+    texto = (respuesta.text or "").strip()
+    return "" if not texto or texto == "[inaudible]" else texto
+
+
 def momento_actual() -> str:
     """La IA no sabe qué hora es: se le indica para que salude bien y sepa si es fin de semana."""
     ahora = datetime.now()
@@ -1540,6 +1566,14 @@ def desenvolver(m):
     return m
 
 
+# Mensajes sin texto (o con un pie de foto) que el menú no puede tomar como respuesta.
+MULTIMEDIA = re.compile(r"^\[El cliente envió (una imagen|un sticker|un vídeo|una nota de voz)\](.*)$", re.S)
+
+
+def es_audio(msg) -> bool:
+    return _tiene(desenvolver(msg.Message), "audioMessage")
+
+
 def texto_del_mensaje(msg) -> str:
     m = desenvolver(msg.Message)
     if _tiene(m, "protocolMessage") and _tiene(m.protocolMessage, "editedMessage"):
@@ -1576,6 +1610,7 @@ class Mensaje:
     auto: bool = False  # enviado automáticamente por el menú de bienvenida
     telefono: bool = False  # escrito por el personal desde el teléfono o WhatsApp Business, no desde el asistente
     imagen: str = ""  # ruta de la imagen enviada (p. ej. el esquema de vacunación), si el mensaje es una imagen
+    audio: str = ""  # ruta de la nota de voz recibida, para escucharla
 
 
 @dataclass
@@ -1610,6 +1645,17 @@ class Chat:
                    urgente=d["urgente"], pendiente=d["pendiente"], fecha=d["fecha"],
                    respondido_en=d.get("respondido_en", 0.0), cierre_preguntado=d.get("cierre_preguntado", False),
                    manual=d.get("manual", False))
+
+
+def borrar_audios_viejos(dias: int = 30):
+    """Las notas de voz se guardan solo para escucharlas: a los 30 días se borran."""
+    limite = time.time() - dias * 86400
+    for archivo in AUDIOS.glob("*.ogg") if AUDIOS.exists() else []:
+        try:
+            if archivo.stat().st_mtime < limite:
+                archivo.unlink()
+        except OSError:
+            pass
 
 
 def cargar_conversaciones() -> dict[str, Chat]:
@@ -1732,6 +1778,11 @@ class Puente:
                 except Exception as e:  # noqa: BLE001 - se registra y se pide la respuesta por escrito
                     logging.getLogger(__name__).warning("No se pudo leer el voto de la encuesta: %s", e)
                     eventos.put(("voto", (origen.Chat, nombre, None)))
+                return
+            if es_audio(msg):  # nota de voz: la interfaz la descarga y la transcribe en segundo plano
+                nombre = msg.Info.Pushname or f"+{origen.Chat.User}"
+                alterno = origen.SenderAlt if origen.SenderAlt.User else None
+                eventos.put(("audio", (origen.Chat, nombre, msg, alterno)))
                 return
             texto = texto_del_mensaje(msg)
             if not texto:
@@ -1978,6 +2029,9 @@ class App:
         self.cola_fotos: queue.Queue = queue.Queue()
         self.conectado = False
         threading.Thread(target=self._buscador_fotos, daemon=True).start()
+        self._cola_audio: dict[str, list[dict]] = {}  # mensajes que esperan a que termine una nota de voz anterior
+        self._pool_audio = ThreadPoolExecutor(max_workers=3, thread_name_prefix="audio")
+        threading.Thread(target=borrar_audios_viejos, daemon=True).start()
 
         raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
         raiz.geometry("1320x820")
@@ -2607,11 +2661,54 @@ class App:
                              text_color=TEXTO_SUAVE)
 
     def _ev_mensaje(self, datos):
-        jid, nombre, texto, alterno = datos
+        cola = self._cola_audio.get(f"{datos[0].User}@{datos[0].Server}")
+        if cola:  # hay una nota de voz anterior de este cliente transcribiéndose: se respeta el orden
+            cola.append({"listo": True, "datos": datos})
+            return
+        self.procesar_mensaje(*datos)
+
+    def _ev_audio(self, datos):
+        """Nota de voz: se descarga y se transcribe en segundo plano; luego entra al menú como si la hubiera escrito."""
+        jid, nombre, msg, alterno = datos
+        hueco = {"listo": False}
+        self._cola_audio.setdefault(f"{jid.User}@{jid.Server}", []).append(hueco)
+
+        def trabajar():
+            ruta, texto = "", ""
+            try:
+                m = desenvolver(msg.Message).audioMessage
+                audio = self.puente.cliente.download_any(msg.Message)
+                AUDIOS.mkdir(parents=True, exist_ok=True)
+                destino = AUDIOS / f"{re.sub(r'[^A-Za-z0-9]', '', msg.Info.ID) or int(time.time())}.ogg"
+                destino.write_bytes(audio)
+                ruta = str(destino)
+                texto = transcribir_audio(self.redactor, audio, (m.mimetype or "audio/ogg").split(";")[0].strip())
+            except Exception as e:  # noqa: BLE001 - sin transcripción el cliente igual queda atendido
+                logging.getLogger(__name__).warning("No se pudo transcribir una nota de voz: %s", e)
+            self.eventos.put(("audio_listo", (jid, hueco, (jid, nombre, texto, alterno, ruta, True))))
+
+        self._pool_audio.submit(trabajar)
+
+    def _ev_audio_listo(self, datos):
+        jid, hueco, mensaje = datos
+        k = f"{jid.User}@{jid.Server}"
+        hueco["listo"], hueco["datos"] = True, mensaje
+        cola = self._cola_audio.get(k, [])
+        while cola and cola[0]["listo"]:
+            self.procesar_mensaje(*cola.pop(0)["datos"])
+        if not cola:
+            self._cola_audio.pop(k, None)
+
+    def procesar_mensaje(self, jid, nombre, texto, alterno, audio="", es_voz=False):
         clave, chat = self.obtener_chat(jid, nombre, [alterno])
         chat.nombre = nombre
         hora = datetime.now().strftime("%H:%M")
-        self.agregar(chat, Mensaje("cliente", texto, hora))
+        if es_voz:
+            vista = f"🎤 Nota de voz:\n«{texto}»" if texto else "🎤 Nota de voz (no se pudo transcribir; toque ▶ Escuchar)"
+            self.agregar(chat, Mensaje("cliente", vista, hora, audio=audio))
+            texto = texto or "[El cliente envió una nota de voz]"
+        else:
+            self.agregar(chat, Mensaje("cliente", texto, hora))
         chat.respondido_en = 0.0
 
         automatica = self.respuesta_automatica(clave, chat, texto)
@@ -3572,6 +3669,10 @@ class App:
         pie.pack(fill="x", padx=12, pady=(0, 6))
         copiar = ctk.CTkLabel(pie, text="📋 Copiar", font=fuente(10, "bold"), text_color=ACENTO, cursor="hand2")
         copiar.pack(side="left", padx=(0, 12))
+        if m.audio:
+            escuchar = ctk.CTkLabel(pie, text="▶ Escuchar", font=fuente(10, "bold"), text_color=ACENTO, cursor="hand2")
+            escuchar.pack(side="left", padx=(0, 12))
+            escuchar.bind("<Button-1>", lambda _e, r=m.audio: self.escuchar(r))
         marca = ("" if del_cliente else "  📱 desde el teléfono ✓✓" if m.telefono
                  else "  🤖 automático ✓✓" if m.auto else "  ✓✓")
         ctk.CTkLabel(pie, text=m.hora + marca, font=fuente(10), text_color=TEXTO_SUAVE).pack(side="right")
@@ -3609,6 +3710,16 @@ class App:
                           command=lambda v=valor.strip(): self.copiar(v)).pack(side="right", anchor="n")
             etiqueta.bind("<Button-1>", lambda _e, v=valor.strip(): self.copiar(v))
         ctk.CTkFrame(ficha, fg_color="transparent", height=8).pack()
+
+    def escuchar(self, ruta: str):
+        """Abre la nota de voz con el reproductor de Windows."""
+        if not Path(ruta).exists():
+            self.aviso.configure(text="La nota de voz ya no está en este computador", text_color=TEXTO_SUAVE)
+            return
+        try:
+            os.startfile(ruta)  # noqa: S606 - archivo propio descargado de WhatsApp
+        except OSError as e:
+            self.avisar("Nota de voz", f"No se pudo abrir la nota de voz:\n{e}")
 
     def copiar(self, texto: str):
         self.raiz.clipboard_clear()
@@ -4991,6 +5102,7 @@ class EditorMenu(ctk.CTkToplevel):
         ("volver_atras", "Cuando el cliente elige \"0 · Volver atrás\"", 40),
         ("pregunta_control", "¿Primera vez o revisión de control? ({opcion} = especialidad elegida)", 50),
         ("pista_volver", "Recordatorio de cómo volver atrás (tras elegir un servicio sin lista)", 50),
+        ("seguir_menu", "Si envía una imagen, sticker o audio en medio del menú: pedir que siga el paso a paso", 50),
         ("datos_nuevo", "Si es nuevo: mensaje antes de pedir los datos", 70),
         ("horarios_disponibles", "Agenda: horarios libres ({servicio}, {duracion} = minutos, {dia})", 50),
         ("horario_apartado", "Agenda: el cliente eligió un horario ({dia}, {hora})", 50),

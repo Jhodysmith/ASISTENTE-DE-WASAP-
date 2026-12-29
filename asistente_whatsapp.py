@@ -58,6 +58,7 @@ logging.getLogger("neonize.utils.log").setLevel(logging.INFO)
 # La sesión se guarda fuera de OneDrive: la sincronización puede bloquear la base de datos mientras se usa.
 SESION = Path(os.environ.get("LOCALAPPDATA", CARPETA)) / "AsistenteWhatsApp" / "whatsapp_sesion.sqlite3"
 SESION.parent.mkdir(parents=True, exist_ok=True)
+FOTOS = SESION.parent / "fotos"  # fotos de perfil de los clientes (solo en este computador)
 MAX_HISTORIAL = 20  # mensajes recientes de cada chat que se envían a Gemini como contexto
 MENSAJES_VISIBLES = 30  # mensajes que se dibujan al abrir un chat (los anteriores, con "Ver mensajes anteriores")
 MAX_TARJETAS = 80  # chats que se muestran en la lista (los demás, con la búsqueda)
@@ -89,7 +90,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.3"
+VERSION = "1.9.4"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -1654,6 +1655,18 @@ class Puente:
 
     generacion = 0  # cada conexión nueva usa un identificador distinto en neonize
 
+    def foto_perfil(self, jid) -> bytes | None:
+        """Foto de perfil (versión pequeña) del contacto, o None si no tiene o no la muestra."""
+        import urllib.request
+
+        from neonize.proto.Neonize_pb2 import GetProfilePictureParams
+
+        info = self.cliente.get_profile_picture(jid, GetProfilePictureParams(Preview=True))
+        if not info or not info.URL:
+            return None
+        with urllib.request.urlopen(info.URL, timeout=15) as respuesta:
+            return respuesta.read()
+
     def __init__(self, eventos: queue.Queue):
         self.activo = True  # al detenerlo, sus eventos tardíos ya no llegan a la interfaz
         self.ids_enviados: set[str] = set()  # mensajes enviados por el asistente, para no confundirlos con los del personal
@@ -1882,9 +1895,43 @@ def iniciales(nombre: str) -> str:
     return (partes[0][0] + (partes[1][0] if len(partes) > 1 else "")).upper()
 
 
-def avatar(padre, nombre: str, fondo: str, tam: int = 42, anillo: str | None = None) -> tk.Canvas:
-    """Círculo de color con las iniciales del contacto (con `anillo`, un aro luminoso alrededor)."""
+_fotos_redondas: dict[tuple, ImageTk.PhotoImage] = {}
+
+
+def foto_redonda(ruta, tam: int, anillo: str | None = None) -> ImageTk.PhotoImage:
+    """La foto de perfil recortada en círculo (con bordes suaves y, si se pide, un aro de color)."""
+    clave = (str(ruta), tam, anillo)
+    if clave in _fotos_redondas:
+        return _fotos_redondas[clave]
+    from PIL import ImageDraw, ImageOps
+
+    k, T = 3, tam * 3
+    imagen = ImageOps.fit(Image.open(ruta).convert("RGB"), (T, T), Image.LANCZOS)
+    margen = 5 * k if anillo else k
+    mascara = Image.new("L", (T, T), 0)
+    ImageDraw.Draw(mascara).ellipse((margen, margen, T - margen, T - margen), fill=255)
+    salida = Image.new("RGBA", (T, T), (0, 0, 0, 0))
+    salida.paste(imagen, (0, 0), mascara)
+    if anillo:
+        ImageDraw.Draw(salida).ellipse((k, k, T - k, T - k), outline=_rgb(anillo) + (255,), width=2 * k)
+    foto = ImageTk.PhotoImage(salida.resize((tam, tam), Image.LANCZOS))
+    if len(_fotos_redondas) > 400:
+        _fotos_redondas.clear()
+    _fotos_redondas[clave] = foto
+    return foto
+
+
+def avatar(padre, nombre: str, fondo: str, tam: int = 42, anillo: str | None = None, foto=None) -> tk.Canvas:
+    """Foto de perfil del contacto si la hay; si no, un círculo de color con sus iniciales (con `anillo`, un aro
+    luminoso alrededor)."""
     lienzo = tk.Canvas(padre, width=tam, height=tam, bg=fondo, highlightthickness=0, cursor="hand2")
+    if foto:
+        try:
+            lienzo._foto = foto_redonda(foto, tam, anillo)  # la referencia evita que Tk borre la imagen
+            lienzo.create_image(tam / 2, tam / 2, image=lienzo._foto)
+            return lienzo
+        except Exception:  # noqa: BLE001 - foto dañada: se usan las iniciales
+            pass
     if anillo:
         lienzo.create_oval(1, 1, tam - 1, tam - 1, outline=anillo, width=2)
         lienzo.create_oval(5, 5, tam - 5, tam - 5, fill=color_avatar(nombre), outline="")
@@ -1926,6 +1973,11 @@ class App:
         self.cola_ia: queue.Queue = queue.Queue()  # borradores pendientes de redactar con Gemini
         for _ in range(2):
             threading.Thread(target=self._redactor_ia, daemon=True).start()
+        self.fotos: dict[str, Path] = {}  # clave del chat -> foto de perfil guardada
+        self._fotos_pedidas: set[str] = set()
+        self.cola_fotos: queue.Queue = queue.Queue()
+        self.conectado = False
+        threading.Thread(target=self._buscador_fotos, daemon=True).start()
 
         raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
         raiz.geometry("1320x820")
@@ -2319,16 +2371,59 @@ class App:
         self.cerrar_qr()
         self.poner_estado("Vinculado. Conectando...")
 
+    def pedir_foto(self, clave: str, chat: Chat):
+        """Pide (una sola vez por sesión) la foto de perfil del contacto; se descarga en segundo plano."""
+        if clave in self._fotos_pedidas or chat.jid is None or not getattr(chat.jid, "User", ""):
+            return
+        self._fotos_pedidas.add(clave)
+        ruta = FOTOS / f"{chat.jid.User}_{chat.jid.Server}.jpg"
+        if ruta.exists():
+            self.fotos[clave] = ruta
+            if time.time() - ruta.stat().st_mtime < 3 * 86400:  # se renueva cada 3 días
+                return
+        self.cola_fotos.put((clave, chat.jid, ruta))
+
+    def _buscador_fotos(self):
+        """Hilo que descarga las fotos de perfil de a una, con pausas, para no saturar WhatsApp."""
+        while True:
+            clave, jid, ruta = self.cola_fotos.get()
+            while not self.conectado:
+                time.sleep(3)
+            try:
+                datos = self.puente.foto_perfil(jid)
+                if datos:
+                    FOTOS.mkdir(parents=True, exist_ok=True)
+                    temporal = ruta.with_suffix(".tmp")
+                    temporal.write_bytes(datos)
+                    os.replace(temporal, ruta)
+                    self.eventos.put(("foto", (clave, ruta)))
+            except Exception as e:  # noqa: BLE001 - sin foto, oculta o sin conexión: se usan las iniciales
+                logging.getLogger(__name__).debug("Sin foto de perfil para %s: %s", jid.User, e)
+            time.sleep(1.2)
+
+    def _ev_foto(self, datos):
+        clave, ruta = datos
+        self.fotos[clave] = ruta
+        for llave in [k for k in _fotos_redondas if k[0] == str(ruta)]:
+            del _fotos_redondas[llave]  # foto renovada
+        self.refrescar_lista()
+        if clave == self.actual and clave in self.chats:
+            self._cabecera_dibujada = None
+            self._dibujar_cabecera(self.chats[clave])
+
     def _ev_conectado(self, _):
+        self.conectado = True
         self.reiniciando = False
         self.cerrar_qr()
         self.poner_estado("Conectado a WhatsApp")
 
     def _ev_desconectado(self, _):
+        self.conectado = False
         self.poner_estado("Sin conexión. Reintentando...", "#FFE08A")
 
     def _ev_sesion_cerrada(self, forzar: bool):
         """WhatsApp quitó el dispositivo (desde el celular o con "Desvincular"): se prepara un QR nuevo sin reiniciar."""
+        self.conectado = False
         if self.reiniciando:
             return
         self.reiniciando = True
@@ -3260,17 +3355,19 @@ class App:
             if ultimo:
                 vista = ("Tú: " if ultimo.rol == "negocio" else "") + ultimo.texto.replace("\n", " ")
                 vista = vista[:36] + "…" if len(vista) > 36 else vista
-            nuevos = {"fila": i, "fondo": fondo, "nombre": chat.nombre, "vista": vista,
+            self.pedir_foto(clave, chat)
+            foto = self.fotos.get(clave)
+            nuevos = {"fila": i, "fondo": fondo, "nombre": chat.nombre, "vista": vista, "foto": str(foto) if foto else None,
                       "hora": (ultimo.hora if ultimo else "", LATERAL_ACENTO if chat.pendiente else LATERAL_SUAVE),
                       "estado": self.estado_chat(clave)}
             viejos, t["valores"] = t["valores"], nuevos
             # Solo se toca lo que cambió: reconfigurar widgets de CustomTkinter es lento.
             if viejos.get("fila") != i:
                 t["marco"].grid(row=i, column=0, sticky="ew", pady=2)
-            if viejos.get("nombre") != chat.nombre:
+            if viejos.get("nombre") != chat.nombre or viejos.get("foto") != nuevos["foto"]:
                 t["nombre"].configure(text=chat.nombre[:24])
                 t["foto"].destroy()
-                t["foto"] = avatar(t["marco"], chat.nombre, fondo, 44)
+                t["foto"] = avatar(t["marco"], chat.nombre, fondo, 44, foto=foto)
                 t["foto"].grid(row=0, column=0, rowspan=3, padx=(10, 12), pady=10)
                 t["foto"].bind("<Button-1>", lambda _e, t=t: self.abrir(t["clave"]))
             elif viejos.get("fondo") != fondo:
@@ -3409,7 +3506,8 @@ class App:
             hijo.destroy()
         if chat is None:
             return
-        avatar(self.cabecera_chat, chat.nombre, PANEL, 50, anillo=NEON).grid(row=0, column=0, padx=(20, 12))
+        avatar(self.cabecera_chat, chat.nombre, PANEL, 50, anillo=NEON, foto=self.fotos.get(self.actual)).grid(
+            row=0, column=0, padx=(20, 12))
         datos = ctk.CTkFrame(self.cabecera_chat, fg_color="transparent")
         datos.grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(datos, text=chat.nombre, font=fuente(16, "bold"), text_color=TEXTO, anchor="w").pack(anchor="w")

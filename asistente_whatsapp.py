@@ -89,7 +89,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -207,20 +207,20 @@ TEMAS = {
         AG_PISTA="#050F1E", AG_LIBRE="#0A2340", AG_PASADA="#06111F", AG_BLOQUEO="#3A4A5E", AG_ALMUERZO="#81520A",
         AG_ALMUERZO_TEXTO="#FFD48A", AG_CITA="#075A75", AG_SEPARADO="#2A3F8F", AG_LINEA="#1B3B60",
     ),
-    "claro": dict(  # blanco mate: grises cálidos suaves, paneles blancos con bordes definidos y acentos firmes
-        FONDO="#E8EBEF", PANEL="#FFFFFF", PANEL_2="#EEF1F5", SELECCION="#DCE7F6", FONDO_CHAT="#EDF0F3",
-        NEON="#1565D8", ACENTO="#0067B0", CIAN_LUZ="#0088C2", NEON_SUAVE="#C5CED9",
-        RELLENO="#1565D8", RELLENO_HOVER="#0F52B5",
-        BURBUJA_CLIENTE="#FFFFFF", BURBUJA_NEGOCIO="#D4F1E6", BORDE_CLIENTE="#C8D1DC", BORDE_NEGOCIO="#7FC9B2",
-        VERDE="#04A177", AMARILLO="#B86E00", ROJO="#D61F45", TEXTO="#0B1726", TEXTO_SUAVE="#48596C", BORDE="#C5CED9",
-        LATERAL="#E1E5EA",
-        LATERAL_TARJETA="#D6DCE4", LATERAL_ELEGIDO="#FFFFFF", LATERAL_TEXTO="#0B1726", LATERAL_SUAVE="#48596C",
-        LATERAL_ACENTO="#0067B0",
-        ACTIVO_FONDO="#1565D8", ACTIVO_HOVER="#0F52B5", ACTIVO_TEXTO="#FFFFFF",
-        FIN_FONDO="#04A177", FIN_HOVER="#03875F", FIN_BRILLO="#026B4B", FIN_TEXTO="#FFFFFF", BORDE_EDITOR="#B7C4D2",
-        INTERRUPTOR="#AAB6C4", BOTON="#F4F6F9", BOTON_HOVER="#E2E8F0", BOTON_TEXTO="#0B1726",
-        AG_PISTA="#F2F4F7", AG_LIBRE="#DBE2EA", AG_PASADA="#ECEFF3", AG_BLOQUEO="#97A6B7", AG_ALMUERZO="#F0C46E",
-        AG_ALMUERZO_TEXTO="#5E3A00", AG_CITA="#0A7EA4", AG_SEPARADO="#5468D4", AG_LINEA="#C1CAD5",
+    "claro": dict(  # blanco mate suave: grises perla, poco contraste brusco, acentos en tonos pastel firmes
+        FONDO="#F0F2F5", PANEL="#FFFFFF", PANEL_2="#F4F6F9", SELECCION="#E7EEF9", FONDO_CHAT="#F3F5F8",
+        NEON="#6C95E8", ACENTO="#3567C4", CIAN_LUZ="#4E9BD3", NEON_SUAVE="#DCE1E8",
+        RELLENO="#4D7FDB", RELLENO_HOVER="#3F6FC9",
+        BURBUJA_CLIENTE="#FFFFFF", BURBUJA_NEGOCIO="#E5F5EF", BORDE_CLIENTE="#DDE3EA", BORDE_NEGOCIO="#AEDCCB",
+        VERDE="#3DA383", AMARILLO="#B07A1E", ROJO="#D2475F", TEXTO="#1F2B3A", TEXTO_SUAVE="#677689", BORDE="#DCE1E8",
+        LATERAL="#ECEFF3",
+        LATERAL_TARJETA="#E3E8EE", LATERAL_ELEGIDO="#FFFFFF", LATERAL_TEXTO="#1F2B3A", LATERAL_SUAVE="#677689",
+        LATERAL_ACENTO="#3567C4",
+        ACTIVO_FONDO="#E8EFFC", ACTIVO_HOVER="#DCE7FA", ACTIVO_TEXTO="#2C5DB5",
+        FIN_FONDO="#E6F5EF", FIN_HOVER="#D6EEE4", FIN_BRILLO="#3DA383", FIN_TEXTO="#1E7357", BORDE_EDITOR="#D6DDE6",
+        INTERRUPTOR="#C7CFD9", BOTON="#FFFFFF", BOTON_HOVER="#F2F5F9", BOTON_TEXTO="#1F2B3A",
+        AG_PISTA="#FFFFFF", AG_LIBRE="#EDF2F7", AG_PASADA="#F5F7F9", AG_BLOQUEO="#BCC5D0", AG_ALMUERZO="#F7E4BF",
+        AG_ALMUERZO_TEXTO="#8A5D12", AG_CITA="#4B90C8", AG_SEPARADO="#8592DC", AG_LINEA="#DCE2E9",
     ),
 }
 TEMA = "oscuro"
@@ -2150,7 +2150,7 @@ class App:
         self.info_version.bind("<Button-1>", lambda _e: self.revisar_actualizacion(avisar=True))
         if not getattr(self, "_revision_programada", False):
             self._revision_programada = True
-            self.raiz.after(15000, self.revisar_actualizacion)
+            self.raiz.after(8000, self.revisar_actualizacion)
         fila_fondo = ctk.CTkFrame(pie, fg_color="transparent")
         fila_fondo.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(fila_fondo, text="Fondo", font=fuente(11), text_color=LATERAL_SUAVE).pack(side="left", padx=(0, 8))
@@ -2340,9 +2340,10 @@ class App:
                              "(abajo a la izquierda).")
 
     def revisar_actualizacion(self, avisar: bool = False):
-        """Pregunta en segundo plano si hay una versión nueva (al abrir y cada 2 horas)."""
+        """Pregunta en segundo plano si hay una versión nueva (al abrir y cada 15 minutos). Si la hay, aparece sola
+        el botón "Actualizar" y una notificación: no hace falta tocar "Buscar actualizaciones"."""
         if not avisar:
-            self.raiz.after(2 * 3600 * 1000, self.revisar_actualizacion)
+            self.raiz.after(15 * 60 * 1000, self.revisar_actualizacion)
 
         def trabajo():
             try:
@@ -2362,6 +2363,10 @@ class App:
             if self._version_nueva is None:
                 self.boton_actualizar.pack(fill="x", pady=(0, 12), before=self.auto_general)
                 self._parpadear_actualizacion()
+            if self._version_nueva != nueva and not avisar and getattr(self, "notificaciones", None):
+                self.notificaciones.mostrar("Nueva actualización", f"Ya está disponible la versión {version}. "
+                                            "Toque «Ver ahora» para instalarla.", "info",
+                                            al_ver=lambda: self.instalar_actualizacion(version, enlace), segundos=20)
             self._version_nueva = nueva
             if avisar:
                 self.instalar_actualizacion(version, enlace)
@@ -4584,7 +4589,7 @@ class BarraAgenda(ctk.CTkFrame):
         self.info.pack(side="left", fill="x", expand=True)
         for nombre, color in (("Libre", AG_LIBRE), ("Cita", AG_CITA), ("Por confirmar", ACENTO),
                               ("Separado", AG_SEPARADO), ("Ocupado", AG_BLOQUEO), ("Almuerzo", AG_ALMUERZO)):
-            ctk.CTkLabel(fila, text="■", font=fuente(13), text_color=color, width=12).pack(side="left", padx=(8, 2))
+            ctk.CTkLabel(fila, text="●", font=fuente(11), text_color=color, width=10).pack(side="left", padx=(10, 3))
             ctk.CTkLabel(fila, text=nombre, font=fuente(10), text_color=TEXTO_SUAVE).pack(side="left")
         self.lienzo = tk.Canvas(self, height=66, bg=PANEL, highlightthickness=0, bd=0)
         self.lienzo.pack(fill="x", padx=14, pady=(2, 10))
@@ -4598,8 +4603,7 @@ class BarraAgenda(ctk.CTkFrame):
 
     @staticmethod
     def _ayuda() -> str:
-        return ("Clic en una casilla libre: agendar, separar o marcar ocupado · arrastre para ocupar varias · "
-                "clic en una cita: editarla o liberarla")
+        return "Clic en un espacio libre para agendar o separar · clic en una cita para editarla"
 
     # ---- navegación
 
@@ -4643,21 +4647,28 @@ class BarraAgenda(ctk.CTkFrame):
         paso = ancho / n
         arriba, abajo = 20, 62
         self.casillas = []
-        rect_redondo(lienzo, 0, arriba - 3, ancho - 1, abajo + 3, 10, fill=AG_PISTA, outline=AG_LINEA)
-        # 1) Casillas libres y ya pasadas, como pastillas separadas por un pequeño hueco.
-        for i in range(n):
-            minuto = abre + i * PASO_AGENDA
-            x0, x1 = round(i * paso), round((i + 1) * paso) - 1
+        # 1) Barra continua: libre en un solo color, lo que ya pasó hoy un poco más apagado.
+        for x0, x1, minuto in ((round(i * paso), round((i + 1) * paso) - 1, abre + i * PASO_AGENDA) for i in range(n)):
             self.casillas.append((x0, x1, minuto))
-            estado, _cita = self.estado_en(minuto)
-            if estado in ("libre", "pasada"):
-                rect_redondo(lienzo, x0 + 1.5, arriba + 1, x1 - 1.5, abajo - 1, 4,
-                             fill=AG_PASADA if estado == "pasada" else AG_LIBRE, outline="")
+        rect_redondo(lienzo, 0, arriba, ancho - 1, abajo, 9, fill=AG_LIBRE, outline=AG_LINEA)
+        if self.fecha == hoy:
+            ahora_min = datetime.now().hour * 60 + datetime.now().minute
+            if ahora_min > abre:
+                xp = min(ancho - 1, (min(ahora_min, cierra) - abre) / PASO_AGENDA * paso)
+                rect_redondo(lienzo, 0, arriba, xp, abajo, 9, fill=AG_PASADA, outline=AG_LINEA)
+        # Líneas finas de cada hora y, más tenues, de cada media hora.
+        for x0, _x1, minuto in self.casillas:
+            if minuto == abre:
+                continue
+            if minuto % 60 == 0:
+                lienzo.create_line(x0, arriba + 4, x0, abajo - 4, fill=AG_LINEA)
+            elif minuto % 30 == 0:
+                lienzo.create_line(x0, arriba + 12, x0, abajo - 12, fill=AG_LINEA)
         # 2) Almuerzo como un solo bloque.
         if al_fin > al_ini and abre <= al_ini < cierra:
             x0 = (al_ini - abre) / PASO_AGENDA * paso
             x1 = (min(al_fin, cierra) - abre) / PASO_AGENDA * paso
-            rect_redondo(lienzo, x0 + 1.5, arriba + 1, x1 - 1.5, abajo - 1, 6, fill=AG_ALMUERZO, outline="")
+            rect_redondo(lienzo, x0 + 2, arriba + 3, x1 - 2, abajo - 3, 7, fill=AG_ALMUERZO, outline="")
             lienzo.create_text((x0 + x1) / 2, (arriba + abajo) / 2, text="🍽 Almuerzo", font=("Segoe UI", 8, "bold"),
                                fill=AG_ALMUERZO_TEXTO)
         # 3) Citas, espacios separados y bloqueos.
@@ -4666,18 +4677,18 @@ class BarraAgenda(ctk.CTkFrame):
             fin = min(cita["inicio"] + cita["dur"], cierra)
             if fin <= ini:
                 continue
-            x0 = (ini - abre) / PASO_AGENDA * paso + 1.5
-            x1 = (fin - abre) / PASO_AGENDA * paso - 1.5
+            x0 = (ini - abre) / PASO_AGENDA * paso + 2
+            x1 = (fin - abre) / PASO_AGENDA * paso - 2
             ancho_bloque = x1 - x0
             medio = (arriba + abajo) / 2
             if cita["estado"] == "bloqueo":
-                rect_redondo(lienzo, x0, arriba + 1, x1, abajo - 1, 4, fill=AG_BLOQUEO, outline="")
+                rect_redondo(lienzo, x0, arriba + 3, x1, abajo - 3, 5, fill=AG_BLOQUEO, outline="")
                 if ancho_bloque > 16:
                     lienzo.create_text((x0 + x1) / 2, medio, text="⛔", font=("Segoe UI", 8), fill="white")
                 continue
             if cita.get("separado"):
-                rect_redondo(lienzo, x0, arriba + 1, x1, abajo - 1, 6, fill=AG_SEPARADO, outline=CIAN_LUZ, width=1,
-                             dash=(4, 3))
+                rect_redondo(lienzo, x0, arriba + 3, x1, abajo - 3, 7, fill=AG_SEPARADO,
+                             outline=mezclar(AG_SEPARADO, "#FFFFFF", 0.5), width=1, dash=(4, 3))
                 if ancho_bloque > 24:
                     lienzo.create_text((x0 + x1) / 2, medio - (7 if ancho_bloque > 60 else 0),
                                        text="📌 Separado" if ancho_bloque > 60 else "📌", fill="white",
@@ -4689,9 +4700,10 @@ class BarraAgenda(ctk.CTkFrame):
             pendiente = cita["estado"] == "pendiente"
             color = color_servicio(cita.get("servicio", ""), self.app.recepcion.menu)[0]
             relleno = mezclar(AG_CITA, PANEL, 0.6) if pendiente else AG_CITA
-            rect_redondo(lienzo, x0, arriba + 1, x1, abajo - 1, 6, fill=relleno,
-                         outline=ACENTO if pendiente else CIAN_LUZ, width=1, dash=(3, 2) if pendiente else ())
-            rect_redondo(lienzo, x0 + 2, arriba + 4, x0 + 6, abajo - 4, 2, fill=color, outline="")  # color del servicio
+            rect_redondo(lienzo, x0, arriba + 3, x1, abajo - 3, 7, fill=relleno,
+                         outline=ACENTO if pendiente else mezclar(AG_CITA, "#FFFFFF", 0.3), width=1,
+                         dash=(3, 2) if pendiente else ())
+            rect_redondo(lienzo, x0 + 3, arriba + 8, x0 + 6, abajo - 8, 1.5, fill=color, outline="")  # color del servicio
             if ancho_bloque > 26:
                 nombre = ("⏳ " if pendiente and ancho_bloque > 70 else "") + (cita.get("mascota") or cita.get("cliente")
                                                          or cita.get("servicio", ""))
@@ -4703,23 +4715,21 @@ class BarraAgenda(ctk.CTkFrame):
                 if ancho_bloque > 54:
                     lienzo.create_text((x0 + x1) / 2 + 2, medio + 9, text=hora_texto(cita["inicio"]),
                                        font=("Segoe UI", 7), fill=texto_color)
-        # 4) Horas arriba (las horas en negrita, las medias horas con una marca).
+        # 4) Horas arriba, discretas.
         for x0, _x1, minuto in self.casillas:
             if minuto % 60 == 0:
                 h = minuto // 60
-                lienzo.create_text(x0 + 2, 8, text=f"{(h - 1) % 12 + 1} {'am' if h < 12 else 'pm'}",
-                                   font=("Segoe UI", 8, "bold"), fill=TEXTO_SUAVE, anchor="w")
-                lienzo.create_line(x0, 14, x0, arriba - 3, fill=AG_LINEA, width=1)
-            elif minuto % 30 == 0:
-                lienzo.create_line(x0, 15, x0, arriba - 3, fill=AG_LINEA)
+                lienzo.create_text(x0 + (3 if minuto == abre else 0), 9,
+                                   text=f"{(h - 1) % 12 + 1} {'am' if h < 12 else 'pm'}", font=("Segoe UI", 8),
+                                   fill=TEXTO_SUAVE, anchor="w" if minuto == abre else "center")
         # 5) Línea de la hora actual, con resplandor.
         if self.fecha == hoy:
             ahora = datetime.now().hour * 60 + datetime.now().minute
             if abre <= ahora <= cierra:
                 x = (ahora - abre) / PASO_AGENDA * paso
-                lienzo.create_line(x, 12, x, abajo + 3, fill=mezclar(ROJO, PANEL, 0.65), width=6)
-                lienzo.create_line(x, 12, x, abajo + 3, fill=ROJO, width=2)
-                lienzo.create_oval(x - 4, 8, x + 4, 16, fill=ROJO, outline="")
+                lienzo.create_line(x, arriba - 2, x, abajo + 2, fill=mezclar(ROJO, PANEL, 0.7), width=5)
+                lienzo.create_line(x, arriba - 2, x, abajo + 2, fill=ROJO, width=2)
+                lienzo.create_oval(x - 3.5, arriba - 6, x + 3.5, arriba + 1, fill=ROJO, outline="")
         # Cuántos espacios quedan para cada duración.
         for etiqueta, minutos in (("Consulta 50'", 50), ("30'", 30), ("15'", 15)):
             self.conteos[etiqueta].configure(text=f"{etiqueta}  {len(agenda.libres(self.fecha, minutos))}")
@@ -4737,7 +4747,7 @@ class BarraAgenda(ctk.CTkFrame):
         self.lienzo.delete("cursor")
         caja = next(((x0, x1) for x0, x1, m in self.casillas if m == minuto), None)
         if caja and estado == "libre":
-            rect_redondo(self.lienzo, caja[0] + 1, 20, caja[1] - 1, 62, 4, fill="", outline=ACENTO, width=2,
+            rect_redondo(self.lienzo, caja[0] + 1, 23, caja[1] - 1, 59, 5, fill="", outline=ACENTO, width=2,
                          tags="cursor")
         hora = hora_texto(minuto)
         if cita:

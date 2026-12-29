@@ -55,13 +55,17 @@
           "pregunta": "Manejamos muchos exámenes 🔬 ¿Nos indica por favor cuál necesita? Así le damos el precio.",
           "etiqueta": "Examen solicitado"
         }
-      }
+      },
+      "preguntar_particular": true
     },
     {
-      "nombre": "Lectura o resultado de exámenes",
+      "nombre": "Lectura de exámenes o informe de ecografía",
       "flujo": "datos",
       "aviso": "",
-      "opciones": [],
+      "opciones": [
+        "Resultado de exámenes",
+        "Informe de ecografía"
+      ],
       "preguntas": [
         {
           "pregunta": "¿Qué día nos enviaron o trajeron la *muestra*? 📅",
@@ -75,7 +79,11 @@
           "pregunta": "¿Cuál es el *nombre completo del propietario*? 📝",
           "etiqueta": "Propietario"
         }
-      ]
+      ],
+      "preguntar_particular": true,
+      "pregunta_particular": "¿El examen o la ecografía es *particular*? 📄",
+      "pregunta_opciones": "¿Qué necesita? 📄",
+      "etiqueta_opciones": "Solicitud"
     },
     {
       "nombre": "Cirugías",

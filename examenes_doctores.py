@@ -22,7 +22,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -478,8 +478,9 @@ class App:
             e = lista[k]
             if e.get("creado_por") != self.autor and e.get("estado") != "leido":
                 if e.get("origen") == "whatsapp":
-                    Aviso(self.raiz, "📱 Lectura pedida por WhatsApp",
-                          f"{e.get('paciente', '')} — propietario {e.get('propietario', '')}\n{e.get('nota', '')}", ROJO)
+                    Aviso(self.raiz, "📱 Solicitud por WhatsApp",
+                          f"{e.get('paciente', '')} — {e.get('examen', '')}\nPropietario {e.get('propietario', '')}"
+                          + (f" · {e['nota']}" if e.get("nota") else ""), ROJO)
                 else:
                     Aviso(self.raiz, "🧪 Nuevo examen pendiente",
                           f"{e.get('paciente', '')} — {e.get('examen', '')}\nSe recordará "

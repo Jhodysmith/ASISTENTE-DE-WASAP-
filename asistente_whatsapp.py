@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -383,6 +383,9 @@ OPCION_OTRO_HORARIO = "Otro horario u otro día"
 HISTORIA_INTEGRANTE = "Propietario registrado · nuevo integrante"  # solo se piden la cédula y los datos de la mascota
 CAMPOS_MASCOTA = 6  # los primeros campos de CAMPOS_NUEVO son de la mascota; los demás, del propietario
 OPCIONES_CONTROL = ["Consulta (primera vez)", "Revisión de control (seguimiento)"]
+OPCIONES_PARTICULAR = ["Sí, particular", "No"]
+SERVICIO_LECTURA = "Lectura de exámenes o informe de ecografía"
+OPCIONES_LECTURA = ["Resultado de exámenes", "Informe de ecografía"]
 MAX_OPCIONES_ENCUESTA = 12  # límite de WhatsApp
 NUMEROS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
 
@@ -403,13 +406,18 @@ MENU_INICIAL = {
          "pregunta_opciones": "¿Su mascota es perro o gato? 🐶🐱", "etiqueta_opciones": "Especie",
          "detalles": {"Perro": {"imagen": "imagenes/esquema_vacunacion_perro.jpg", "pie": "📋 Esquema de vacunación canino"},
                       "Gato": {"imagen": "imagenes/esquema_vacunacion_gato.jpg", "pie": "📋 Esquema de vacunación felino"}}},
-        {"nombre": "Exámenes de laboratorio", "flujo": "cita", "opciones": ["Prequirúrgico", "Coprológico", "PCR", "Otro examen"],
+        {"nombre": "Exámenes de laboratorio", "flujo": "cita", "preguntar_particular": True,
+         "opciones": ["Prequirúrgico", "Coprológico", "PCR", "Otro examen"],
          "pregunta_opciones": "¿Qué tipo de examen necesita su mascota? 🔬", "etiqueta_opciones": "Examen",
          "detalles": {"Otro examen": {
              "pregunta": "Manejamos muchos exámenes 🔬 ¿Nos indica por favor cuál necesita? Así le damos el precio.",
              "etiqueta": "Examen solicitado"}}},
-        {"nombre": "Lectura o resultado de exámenes", "flujo": "datos", "preguntas": [
-            {"pregunta": "¿Qué día nos enviaron o trajeron la *muestra*? 📅", "etiqueta": "Fecha de la muestra"},
+        {"nombre": SERVICIO_LECTURA, "flujo": "datos", "preguntar_particular": True,
+         "pregunta_particular": "¿El examen o la ecografía es *particular*? 📄",
+         "opciones": OPCIONES_LECTURA, "pregunta_opciones": "¿Qué necesita? 📄", "etiqueta_opciones": "Solicitud",
+         "preguntas": [
+            {"pregunta": "¿Qué día nos enviaron o trajeron la *muestra* (o se hizo la ecografía)? 📅",
+             "etiqueta": "Fecha de la muestra"},
             {"pregunta": "¿Cuál es el *nombre de su mascota*? 🐾", "etiqueta": "Mascota"},
             {"pregunta": "¿Cuál es el *nombre completo del propietario*? 📝", "etiqueta": "Propietario"}]},
         {"nombre": "Cirugías", "flujo": "cita", "pregunta_adicional": "¿Qué tipo de cirugía necesita su mascota? ✂️",
@@ -440,6 +448,7 @@ MENU_INICIAL = {
         {"nombre": "Otra consulta", "flujo": "humano"},
     ],
     "intro_historia": "¡Con mucho gusto le ayudamos con *{servicio}*! 🩺",
+    "pregunta_particular": "¿Los exámenes son *particulares*? 🔬",
     "encuesta_historia": "Para brindarle una mejor atención, ¿nos podría indicar si su mascota ya cuenta con "
                          "*historia clínica* en {negocio}? 📋",
     "pedir_cedula": "¡Qué bueno tenerles de nuevo! 😊 Para ubicar la historia clínica, ¿nos regala por favor "
@@ -500,10 +509,29 @@ def cargar_menu() -> dict:
     if not MENU.exists():
         guardar_menu(MENU_INICIAL)
     try:
-        return {**MENU_INICIAL, **json.loads(MENU.read_text(encoding="utf-8"))}
+        return migrar_menu({**MENU_INICIAL, **json.loads(MENU.read_text(encoding="utf-8"))})
     except (OSError, ValueError):
         messagebox.showerror("Menú de bienvenida", f"No se pudo leer {MENU.name}. El menú automático queda desactivado.")
         return {**MENU_INICIAL, "activo": False}
+
+
+def migrar_menu(menu: dict) -> dict:
+    """Menús guardados con versiones anteriores: exámenes y lecturas preguntan si son particulares (los que no lo
+    son van a la app de los doctores) y la lectura incluye el informe de ecografía."""
+    for s in menu.get("servicios", []):
+        n = normalizar(s.get("nombre", ""))
+        if "preguntar_particular" in s:  # ya migrado (o el personal lo cambió en el editor)
+            continue
+        if "laboratorio" in n and s.get("flujo", "cita") == "cita":
+            s["preguntar_particular"] = True
+        elif re.search(r"lectura|resultado", n) and s.get("flujo") == "datos":
+            s.update(preguntar_particular=True, pregunta_particular="¿El examen o la ecografía es *particular*? 📄")
+            if not s.get("opciones"):
+                s.update(opciones=list(OPCIONES_LECTURA), pregunta_opciones="¿Qué necesita? 📄",
+                         etiqueta_opciones="Solicitud")
+            if s.get("nombre") == "Lectura o resultado de exámenes":
+                s["nombre"] = SERVICIO_LECTURA
+    return menu
 
 
 def guardar_menu(menu: dict) -> None:
@@ -701,7 +729,7 @@ AGENDA_INICIAL = {
     "inicio": "09:00", "fin": "20:30", "fin_domingo": "19:00", "almuerzo": ["12:00", "13:00"],
     "max_opciones": 6,  # horarios que se ofrecen al cliente
     # Duración de cada servicio en minutos (se busca este texto en el nombre del servicio; 0 = no usa la agenda).
-    "duraciones": [["resultado", 0], ["revision", 30], ["consulta general", 50], ["vacuna", 15], ["unas", 15],
+    "duraciones": [["resultado", 0], ["lectura", 0], ["revision", 30], ["consulta general", 50], ["vacuna", 15], ["unas", 15],
                    ["ecograf", 30], ["examen", 30]],
     # Hora límite de algunos servicios (p. ej. las vacunas se aplican hasta las 5:00 pm).
     "limites": [["vacuna", "17:00"]],
@@ -984,6 +1012,9 @@ class Recepcion:
         if paso == "cedula" and (servicio := self.servicio_actual(e)) and (
                 servicio.get("solo_cedula") or datos.get("Tipo de cita") == OPCIONES_CONTROL[1]):
             return [self.texto("pedir_cedula_revision")]
+        if paso == "particular" and (servicio := self.servicio_actual(e)):
+            return [Encuesta(servicio.get("pregunta_particular") or self.texto("pregunta_particular"),
+                             OPCIONES_PARTICULAR, atras=True).como_texto()]
         if paso == "control":
             opcion = datos.get((self.servicio_actual(e) or {}).get("etiqueta_opciones") or "Opción", "")
             return [Encuesta(self.texto("pregunta_control", opcion=opcion), OPCIONES_CONTROL, atras=True).como_texto()]
@@ -1085,7 +1116,7 @@ class Recepcion:
             else:
                 e.setdefault("pila", []).append(previo)
                 self.guardar()
-            if previo[0] == "servicio" and e["paso"] not in ("opcion", "historia", "control") and resultado.mensajes:
+            if previo[0] == "servicio" and e["paso"] not in ("opcion", "historia", "control", "particular") and resultado.mensajes:
                 # Pregunta escrita (sin lista): se recuerda cómo volver por si eligió mal el servicio.
                 resultado.mensajes.append(self.texto("pista_volver"))
         return resultado
@@ -1137,6 +1168,8 @@ class Recepcion:
             return self.preguntar_historia(e, antes)
         if paso == "control":
             return self.preguntar_control(e, antes)
+        if paso == "particular" and (servicio := self.servicio_actual(e)):
+            return self.preguntar_particular(e, servicio, antes)
         if paso == "horario" and self.agenda and e.get("horarios"):
             return self.ofrecer_horarios(e, e["horarios"]["dur"], antes)
         if paso == "opcion" and (servicio := self.servicio_actual(e)):
@@ -1202,19 +1235,23 @@ class Recepcion:
                 self.guardar()
                 return Resultado(mensajes=[self.texto("otra_consulta", servicio=datos["servicio"])])
             antes = [self.texto("intro_historia", servicio=datos["servicio"])]
-            if flujo == "datos":  # p. ej. resultados de exámenes: solo sus preguntas, sin historia clínica
-                if servicio.get("aviso", "").strip():
-                    antes.append(servicio["aviso"].strip())
-                return self.preguntar_propia(e, servicio, 0, antes)
-            if servicio.get("opciones"):  # p. ej. "Cita con especialista": primero se elige la especialidad
-                e["paso"] = "opcion"
-                return self.preguntar(e, self.pregunta_opciones(servicio), servicio["opciones"], antes)
-            pregunta = self.pregunta_extra(e, servicio)[0]
-            if pregunta:  # p. ej. Cirugías: "¿Qué tipo de cirugía?" y se espera la respuesta antes de seguir
-                e["paso"], e["opciones"] = "adicional", []
-                self.guardar()
-                return Resultado(mensajes=antes + [pregunta])
-            return self.continuar_cita(e, servicio, antes)
+            if servicio.get("preguntar_particular"):  # exámenes: ¿particulares? (si no, van a los doctores)
+                return self.preguntar_particular(e, servicio, antes)
+            return self.iniciar_servicio(e, servicio, antes)
+
+        if paso == "particular":
+            servicio = self.servicio_actual(e)
+            if servicio is None:  # se cambió el menú mientras el cliente respondía
+                return self.finalizar(e)
+            eleccion = elegir_opcion(t, OPCIONES_PARTICULAR)
+            if eleccion is None and corto:
+                eleccion = (OPCIONES_PARTICULAR[1] if re.match(r"no\b", t) else
+                            OPCIONES_PARTICULAR[0] if re.match(r"(si|sip|claro|particular|correcto)", t) else None)
+            if eleccion is None:
+                return self.no_entendido(e, lambda: self.preguntar_particular(e, servicio, [self.menu["opcion_invalida"]]))
+            datos["Particular"] = "Sí" if eleccion == OPCIONES_PARTICULAR[0] else "No"
+            e["intentos"] = 0
+            return self.iniciar_servicio(e, servicio, [f"Perfecto: *{'Particular' if datos['Particular'] == 'Sí' else 'No particular'}* ✅"])
 
         if paso.startswith("propia_"):
             servicio = self.servicio_actual(e)
@@ -1266,6 +1303,10 @@ class Recepcion:
                 antes.append(detalle["indicaciones"].strip())
             if detalle.get("imagen") and Imagen(detalle["imagen"]).archivo.exists():  # p. ej. esquema de vacunación
                 antes.append(Imagen(detalle["imagen"], detalle.get("pie", "")))
+            if servicio.get("flujo") == "datos":  # p. ej. lectura: resultado de exámenes o informe de ecografía
+                if servicio.get("aviso", "").strip():
+                    antes.append(servicio["aviso"].strip())
+                return self.preguntar_propia(e, servicio, 0, antes)
             pregunta = self.pregunta_extra(e, servicio)[0]
             if pregunta:  # p. ej. la fecha del viaje, o qué examen necesita
                 e["paso"] = "adicional"
@@ -1368,6 +1409,28 @@ class Recepcion:
             return detalle["pregunta"].strip(), detalle.get("etiqueta") or "Dato adicional"
         return servicio.get("pregunta_adicional", "").strip(), servicio.get("etiqueta_adicional") or "Dato adicional"
 
+    def preguntar_particular(self, e: dict, servicio: dict, antes: list | None = None) -> Resultado:
+        e["paso"] = "particular"
+        return self.preguntar(e, servicio.get("pregunta_particular") or self.texto("pregunta_particular"),
+                              OPCIONES_PARTICULAR, antes)
+
+    def iniciar_servicio(self, e: dict, servicio: dict, antes: list) -> Resultado:
+        """Primera pregunta propia del servicio elegido (tras el '¿particular?' si el servicio lo pide)."""
+        e["opciones"] = []
+        if servicio.get("opciones"):  # p. ej. "Cita con especialista": primero se elige la especialidad
+            e["paso"] = "opcion"
+            return self.preguntar(e, self.pregunta_opciones(servicio), servicio["opciones"], antes)
+        if servicio.get("flujo") == "datos":  # p. ej. resultados de exámenes: solo sus preguntas, sin historia
+            if servicio.get("aviso", "").strip():
+                antes.append(servicio["aviso"].strip())
+            return self.preguntar_propia(e, servicio, 0, antes)
+        pregunta = self.pregunta_extra(e, servicio)[0]
+        if pregunta:  # p. ej. Cirugías: "¿Qué tipo de cirugía?" y se espera la respuesta antes de seguir
+            e["paso"] = "adicional"
+            self.guardar()
+            return Resultado(mensajes=antes + [pregunta])
+        return self.continuar_cita(e, servicio, antes)
+
     def preguntar_propia(self, e: dict, servicio: dict, i: int, antes: list | None = None) -> Resultado:
         """Pregunta número i de un servicio con preguntas propias; al terminar, la solicitud pasa al personal."""
         preguntas = servicio.get("preguntas", [])
@@ -1437,8 +1500,10 @@ class Recepcion:
 
     def finalizar(self, e: dict, antes: list | None = None) -> Resultado:
         # Servicios con duración (consulta, vacunas…): antes de terminar se ofrecen los horarios libres.
-        if self.agenda and "Horario solicitado" not in e["datos"]:
-            duracion = self.agenda.duracion(self.servicio_actual(e))
+        servicio = self.servicio_actual(e) or {}
+        if (self.agenda and "Horario solicitado" not in e["datos"] and e["datos"].get("Particular") != "No"
+                and servicio.get("flujo", "cita") != "datos"):  # lecturas/resultados: solo datos, sin cita
+            duracion = self.agenda.duracion(servicio)
             if duracion:
                 return self.ofrecer_horarios(e, duracion, antes)
         e["paso"], e["opciones"] = "libre", []
@@ -2900,6 +2965,14 @@ class App:
             if self.actual == clave:
                 self.mostrar_chat()
             return
+        if resultado.datos is not None and self.examen_desde_whatsapp(clave, chat, resultado.datos):
+            # Exámenes, lecturas o ecografías NO particulares: van solo a la app de los doctores (sin burbuja aquí).
+            self.agregar(chat, Mensaje("sistema", "🩺 Solicitud enviada a la app de los doctores (no es particular)",
+                                       hora))
+            self.refrescar_lista()
+            if self.actual == clave:
+                self.mostrar_chat()
+            return
 
         chat.urgente = chat.urgente or resultado.urgente
         chat.pendiente = True
@@ -2916,7 +2989,6 @@ class App:
         self.raiz.bell()
         if resultado.datos is not None:
             self.notificar_solicitud(clave, chat, resultado.datos, resultado.urgente)
-            self.examen_desde_whatsapp(clave, chat, resultado.datos)
 
     def _ev_borrador(self, datos):
         clave, texto, error = datos
@@ -3171,19 +3243,45 @@ class App:
         self._examenes_vistos = None
         self._ev_examenes(servidor.lista())
 
-    def examen_desde_whatsapp(self, clave: str, chat: "Chat", datos: dict):
-        """Un cliente pidió por WhatsApp la lectura de su examen: le llega a la app de los doctores."""
-        if self.servidor_examenes is None or not re.search(r"lectura|resultado", normalizar(datos.get("servicio", ""))):
-            return
+    def examen_desde_whatsapp(self, clave: str, chat: "Chat", datos: dict) -> bool:
+        """Exámenes de laboratorio, lecturas de resultados o informes de ecografía que NO son particulares: le llegan
+        a la app de los doctores. Devuelve True si se envió (entonces no se muestra la burbuja en este PC)."""
+        servicio = normalizar(datos.get("servicio", ""))
+        lectura = bool(re.search(r"lectura|resultado", servicio))
+        if not (lectura or re.search(r"laboratorio|examen|ecograf", servicio)):
+            return False
+        particular = normalizar(str(datos.get("Particular", "")))
+        # Si el menú no preguntó (p. ej. lo desactivaron en el editor), las lecturas siguen yendo a los doctores.
+        if particular.startswith("si") or (not particular and not lectura):
+            return False
+        log = logging.getLogger(__name__)
+        if self.servidor_examenes is None and os.environ.get("DOCTORES_CODIGO"):
+            self.iniciar_servidor_examenes()
+        if self.servidor_examenes is None:
+            log.warning("Solicitud de %s para los doctores, pero la conexión con los doctores no está activa: "
+                        "se muestra aquí", datos.get("servicio"))
+            return False
+
         def dato(*nombres):
-            return next((str(v) for k, v in datos.items() for n in nombres if normalizar(k) == normalizar(n) and v), "")
-        nota = "; ".join(x for x in (f"Muestra: {dato('Fecha de la muestra', 'fecha')}" if dato("Fecha de la muestra", "fecha") else "",
-                                      f"Tel: {chat.numero}" if chat.numero else "") if x)
-        examen = rx.nuevo_examen(dato("Mascota", "paciente", "nombre de la mascota") or chat.nombre,
-                                 rx.EXAMEN_WHATSAPP, datetime.now().date().isoformat(), "WhatsApp",
-                                 dato("Propietario") or chat.nombre, nota, chat=clave, origen="whatsapp")
-        examen["recordar"] = datetime.now().date().isoformat()  # el cliente ya está esperando: se lee hoy
-        self.servidor_examenes.agregar(examen)
+            return next((str(v) for n in nombres for k, v in datos.items() if normalizar(k) == normalizar(n) and v), "")
+        solicitud = dato("Solicitud")
+        if lectura:
+            examen = "Informe de ecografía" if "ecograf" in normalizar(solicitud) else rx.EXAMEN_WHATSAPP
+        else:
+            examen = dato("Examen solicitado", "Examen") or datos.get("servicio", "Examen de laboratorio")
+            if normalizar(examen) == "otro examen":
+                examen = "Examen de laboratorio"
+        nota = "; ".join(x for x in (
+            f"Muestra: {dato('Fecha de la muestra', 'fecha')}" if dato("Fecha de la muestra", "fecha") else "",
+            f"Cédula: {dato('cédula', 'cedula')}" if dato("cédula", "cedula") else "",
+            f"Tel: {chat.numero}" if chat.numero else "") if x)
+        nuevo = rx.nuevo_examen(dato("Mascota", "paciente", "nombre de la mascota") or chat.nombre, examen,
+                                datetime.now().date().isoformat(), "WhatsApp", dato("Propietario") or chat.nombre,
+                                nota, chat=clave, origen="whatsapp")
+        nuevo["recordar"] = datetime.now().date().isoformat()  # el cliente ya está esperando: se ve hoy
+        self.servidor_examenes.agregar(nuevo)
+        log.info("Solicitud de WhatsApp enviada a los doctores: %s (%s)", examen, datos.get("servicio"))
+        return True
 
     def _ev_llamar(self, funcion):
         """Tarea de la interfaz pedida desde un hilo (Tk solo se puede tocar desde el hilo principal)."""
@@ -5495,6 +5593,7 @@ class EditorMenu(ctk.CTkToplevel):
         ("confirmacion_cita", "Mensaje al agendar desde la burbuja ({fecha}, {hora}, {servicio}, {mascota})", 50),
         ("encuesta_servicio", "Pregunta de la lista de servicios", 50),
         ("intro_historia", "Mensaje al elegir un servicio con cita", 50),
+        ("pregunta_particular", "Pregunta: ¿los exámenes son particulares?", 50),
         ("encuesta_historia", "Pregunta: ¿ya tiene historia clínica? (opciones: Sí / No)", 50),
         ("pedir_cedula", "Si ya es paciente: pedir la cédula", 50),
         ("pedir_paciente", "Si ya es paciente: pedir el nombre de la mascota", 50),
@@ -5758,6 +5857,11 @@ class DetallesServicio(ctk.CTkToplevel):
                                      "(no preguntar si tiene historia clínica; p. ej. Revisión de consulta)",
                         variable=self.solo_cedula, font=fuente(12), text_color=TEXTO, fg_color=RELLENO,
                         hover_color=RELLENO_HOVER, border_color=ACENTO).pack(fill="x", padx=20, pady=(6, 0))
+        self.particular = ctk.BooleanVar(value=bool(self.servicio.get("preguntar_particular")))
+        ctk.CTkCheckBox(cuerpo, text="Preguntar primero si es particular (exámenes, lecturas, ecografías)\n"
+                                     "Particular: llega aquí como burbuja · No particular: va a la app de los doctores",
+                        variable=self.particular, font=fuente(12), text_color=TEXTO, fg_color=RELLENO,
+                        hover_color=RELLENO_HOVER, border_color=ACENTO).pack(fill="x", padx=20, pady=(8, 0))
         self.control = ctk.BooleanVar(value=bool(self.servicio.get("preguntar_control")))
         ctk.CTkCheckBox(cuerpo, text="Después de la opción, preguntar si es primera vez o revisión de control\n"
                                      "(revisión de control: solo cédula y nombre de la mascota; p. ej. especialistas)",
@@ -5876,6 +5980,7 @@ class DetallesServicio(ctk.CTkToplevel):
             detalles[opcion] = {k: v for k, v in datos.items() if v}
         self.servicio["solo_cedula"] = bool(self.solo_cedula.get())
         self.servicio["preguntar_control"] = bool(self.control.get())
+        self.servicio["preguntar_particular"] = bool(self.particular.get())
         preguntas = []
         for linea in self.propias.get("1.0", "end").splitlines():
             pregunta, _, etiqueta = linea.partition("|")

@@ -88,7 +88,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -188,26 +188,32 @@ ctk.set_appearance_mode("dark")  # controles con colores por defecto (campos, li
 # Paleta de la interfaz. Con el fondo translúcido, Windows SUMA estos colores a lo que hay detrás de la ventana:
 # los tonos oscuros se ven como vidrio y los claros quedan nítidos. Por eso: textos claros sobre rellenos oscuros,
 # y nunca rellenos brillantes con texto blanco (sobre un fondo claro se lavarían y el texto desaparecería).
-FONDO = "#0E1A21"
-PANEL = "#16242C"
-FONDO_CHAT = "#0A1419"
-ACENTO = "#5EEAD4"  # texto, íconos y bordes destacados
-RELLENO = "#0F5A52"  # relleno de botones principales y elementos seleccionados
-RELLENO_HOVER = "#137067"
-BURBUJA_CLIENTE = "#1E2D36"
-BURBUJA_NEGOCIO = "#0F3F3A"
+# Estilo "neón azul": paneles azul noche con bordes luminosos.
+FONDO = "#06142A"
+PANEL = "#0A1B36"
+FONDO_CHAT = "#040C1A"
+ACENTO = "#4CC9FF"  # texto, íconos y bordes destacados
+NEON = "#1E90FF"  # bordes luminosos de los paneles y del botón activo
+NEON_SUAVE = "#1D5CA8"  # bordes de los botones secundarios
+RELLENO = "#0B3D7A"  # relleno de botones principales y elementos seleccionados
+RELLENO_HOVER = "#1257A8"
+BURBUJA_CLIENTE = "#0A1A35"
+BURBUJA_NEGOCIO = "#05343F"
+BORDE_CLIENTE = "#2F6FD8"
+BORDE_NEGOCIO = "#22C7E8"
+VERDE = "#34D399"  # botón Finalizar
 TEXTO = "#FFFFFF"
-TEXTO_SUAVE = "#C3D2D9"
-BORDE = "#3A4E59"
-SELECCION = "#123F3B"
+TEXTO_SUAVE = "#B9CBE3"
+BORDE = "#1D4F8F"
+SELECCION = "#0B2C57"
 AVATARES = ["#9A3B2F", "#8A5A12", "#1F6B3E", "#2A4E8C", "#5B3D99", "#8C2F5A", "#0E6676", "#8F4520"]
 # Barra lateral
 LATERAL = "#000000"  # negro puro = vidrio: deja ver el fondo translúcido de la ventana
-LATERAL_TARJETA = "#163A48"
-LATERAL_ELEGIDO = "#1E4D5E"
+LATERAL_TARJETA = "#0A1F3F"
+LATERAL_ELEGIDO = "#0D2D5C"
 LATERAL_TEXTO = "#FFFFFF"
-LATERAL_SUAVE = "#C3D2D9"
-LATERAL_ACENTO = "#5EEAD4"
+LATERAL_SUAVE = "#B9CBE3"
+LATERAL_ACENTO = "#4CC9FF"
 # Etiquetas de estado de cada conversación: (fondo en la barra oscura, texto en la barra oscura, fondo claro, texto claro)
 ESTADOS = {
     "urgente": ("#4A1D1A", "#FDA29B", "#FEF3F2", "#B42318"),
@@ -846,6 +852,12 @@ class Agenda:
                 cita["inicio"] = inicio
             self.guardar()
         return cita
+
+    def actualizar(self, id_cita: str, **campos):
+        cita = self.buscar(id_cita)
+        if cita:
+            cita.update(campos)
+            self.guardar()
 
     def quitar(self, id_cita: str):
         self.citas = [c for c in self.citas if c["id"] != id_cita]
@@ -1781,10 +1793,14 @@ def iniciales(nombre: str) -> str:
     return (partes[0][0] + (partes[1][0] if len(partes) > 1 else "")).upper()
 
 
-def avatar(padre, nombre: str, fondo: str, tam: int = 42) -> tk.Canvas:
-    """Círculo de color con las iniciales del contacto."""
+def avatar(padre, nombre: str, fondo: str, tam: int = 42, anillo: str | None = None) -> tk.Canvas:
+    """Círculo de color con las iniciales del contacto (con `anillo`, un aro luminoso alrededor)."""
     lienzo = tk.Canvas(padre, width=tam, height=tam, bg=fondo, highlightthickness=0, cursor="hand2")
-    lienzo.create_oval(1, 1, tam - 1, tam - 1, fill=color_avatar(nombre), outline="")
+    if anillo:
+        lienzo.create_oval(1, 1, tam - 1, tam - 1, outline=anillo, width=2)
+        lienzo.create_oval(5, 5, tam - 5, tam - 5, fill=color_avatar(nombre), outline="")
+    else:
+        lienzo.create_oval(1, 1, tam - 1, tam - 1, fill=color_avatar(nombre), outline="")
     lienzo.create_text(tam / 2, tam / 2, text=iniciales(nombre), fill="white", font=("Segoe UI", tam // 4 + 2, "bold"))
     return lienzo
 
@@ -1876,7 +1892,8 @@ class App:
                                    anchor="w")
         self.estado.grid(row=1, column=1, columnspan=2, sticky="ew")
 
-        self.buscar = ctk.CTkEntry(lateral, height=38, corner_radius=10, border_width=0, fg_color=LATERAL_TARJETA,
+        self.buscar = ctk.CTkEntry(lateral, height=40, corner_radius=20, border_width=2, border_color=NEON_SUAVE,
+                                   fg_color=LATERAL_TARJETA,
                                    text_color=LATERAL_TEXTO, placeholder_text="🔍  Buscar por nombre o número",
                                    placeholder_text_color=LATERAL_SUAVE, font=fuente(13))
         self.buscar.grid(row=1, column=0, sticky="ew", padx=16)
@@ -1915,8 +1932,9 @@ class App:
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
                                     fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
         self.interruptor_agenda.pack(fill="x", pady=(0, 10))
-        estilo_nav = dict(height=38, corner_radius=10, font=fuente(13), fg_color=LATERAL_TARJETA,
-                          hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w")
+        estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=LATERAL_TARJETA,
+                          hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w", border_width=1,
+                          border_color=NEON_SUAVE)
         ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav).pack(fill="x", pady=(0, 6))
         ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav).pack(fill="x", pady=(0, 10))
         self.info_menu = ctk.CTkLabel(pie, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
@@ -1964,32 +1982,33 @@ class App:
 
     def _crear_conversacion(self):
         # El chat es una tarjeta redondeada que flota sobre el fondo de vidrio de la ventana.
-        zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL)
+        zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL, border_width=2,
+                            border_color=NEON)
         zona.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=(12, 8))
         zona.grid_rowconfigure(2, weight=1)
         zona.grid_columnconfigure(0, weight=1)
 
-        self.cabecera_chat = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=14, height=70, border_width=1,
-                                          border_color=BORDE)
+        self.cabecera_chat = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, height=74, border_width=2,
+                                          border_color=NEON_SUAVE)
         self.cabecera_chat.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 4))
         self.cabecera_chat.grid_propagate(False)
         self.cabecera_chat.grid_columnconfigure(1, weight=1)
         self.cabecera_chat.grid_rowconfigure(0, weight=1)
 
-        self.burbujas = ctk.CTkScrollableFrame(zona, fg_color=FONDO_CHAT, corner_radius=0, scrollbar_button_color="#2A3A44",
-                                               scrollbar_button_hover_color="#3A4A54")
-        self.burbujas.grid(row=2, column=0, sticky="nsew")
+        self.burbujas = ctk.CTkScrollableFrame(zona, fg_color=FONDO_CHAT, corner_radius=0, scrollbar_button_color="#16407A",
+                                               scrollbar_button_hover_color=NEON)
+        self.burbujas.grid(row=2, column=0, sticky="nsew", padx=4)
         self.burbujas.grid_columnconfigure(0, weight=1)
 
         # Tarjeta de la respuesta sugerida
-        self.tarjeta = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, border_width=1, border_color=BORDE)
+        self.tarjeta = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, border_width=2, border_color=NEON_SUAVE)
         self.tarjeta.grid(row=3, column=0, sticky="ew", padx=20, pady=(8, 18))
         self.tarjeta.grid_columnconfigure(0, weight=1)
 
         fila = ctk.CTkFrame(self.tarjeta, fg_color="transparent")
         fila.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
-        self.titulo_borrador = ctk.CTkLabel(fila, text="✨  Respuesta con IA", font=fuente(12, "bold"), text_color=ACENTO,
-                                            fg_color=SELECCION, corner_radius=8, height=26)
+        self.titulo_borrador = ctk.CTkLabel(fila, text="  ✨  Respuesta con IA  ", font=fuente(12, "bold"), text_color=ACENTO,
+                                            fg_color=SELECCION, corner_radius=12, height=30)
         self.titulo_borrador.pack(side="left")
         self.btn_descartar = ctk.CTkButton(fila, text="Descartar", width=80, height=26, corner_radius=8, font=fuente(12),
                                            fg_color="transparent", hover_color=FONDO, text_color=TEXTO_SUAVE,
@@ -1999,7 +2018,7 @@ class App:
         self.aviso.pack(side="left", padx=12)
 
         self.borrador = ctk.CTkTextbox(
-            self.tarjeta, height=96, corner_radius=12, border_width=1, border_color=BORDE, fg_color=FONDO,
+            self.tarjeta, height=96, corner_radius=14, border_width=1, border_color=NEON_SUAVE, fg_color=FONDO,
             text_color=TEXTO, font=fuente(14), wrap="word",
         )
         self.borrador.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
@@ -2008,14 +2027,14 @@ class App:
         controles.grid(row=2, column=0, sticky="ew", padx=16, pady=(8, 14))
         controles.grid_columnconfigure(0, weight=1)
         self.notas = ctk.CTkEntry(
-            controles, height=38, corner_radius=10, border_width=1, border_color=BORDE, fg_color=PANEL,
+            controles, height=38, corner_radius=19, border_width=1, border_color=NEON_SUAVE, fg_color=PANEL,
             font=fuente(13), placeholder_text="✨ Indicación para la IA (opcional)",
         )
         self.notas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self.notas.bind("<Return>", lambda _e: self.regenerar())
 
-        estilo_secundario = dict(height=38, corner_radius=10, font=fuente(13), fg_color=PANEL,
-                                 hover_color=FONDO, text_color=TEXTO, border_width=1, border_color=BORDE)
+        estilo_secundario = dict(height=38, corner_radius=19, font=fuente(13), fg_color=PANEL,
+                                 hover_color=SELECCION, text_color=TEXTO, border_width=1, border_color=NEON_SUAVE)
         self.btn_imagen = ctk.CTkButton(controles, text="📎 Imagen", width=96, command=self.enviar_imagen_manual,
                                         **estilo_secundario)
         self.btn_imagen.grid(row=0, column=1, padx=3)
@@ -2024,8 +2043,8 @@ class App:
         self.btn_regenerar = ctk.CTkButton(controles, text="✨ Con IA", width=92, command=self.regenerar, **estilo_secundario)
         self.btn_regenerar.grid(row=0, column=3, padx=3)
         self.btn_enviar = ctk.CTkButton(
-            controles, text="Enviar  ➤", width=112, height=38, corner_radius=10, font=fuente(13, "bold"),
-            fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=1, border_color=ACENTO, command=self.enviar,
+            controles, text="Enviar  ➤", width=118, height=38, corner_radius=19, font=fuente(13, "bold"),
+            fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=2, border_color=NEON, command=self.enviar,
         )
         self.btn_enviar.grid(row=0, column=5, padx=(6, 0))
 
@@ -3012,7 +3031,9 @@ class App:
             elif viejos.get("fondo") != fondo:
                 t["foto"].configure(bg=fondo)
             if viejos.get("fondo") != fondo:
-                t["marco"].configure(fg_color=fondo)
+                elegido = clave == self.actual
+                t["marco"].configure(fg_color=fondo, border_width=2 if elegido else 0,
+                                     border_color=NEON if elegido else fondo)
             if viejos.get("hora") != nuevos["hora"]:
                 t["hora"].configure(text=nuevos["hora"][0], text_color=nuevos["hora"][1])
             if viejos.get("vista") != vista:
@@ -3139,7 +3160,7 @@ class App:
             hijo.destroy()
         if chat is None:
             return
-        avatar(self.cabecera_chat, chat.nombre, PANEL, 44).grid(row=0, column=0, padx=(22, 12))
+        avatar(self.cabecera_chat, chat.nombre, PANEL, 50, anillo=NEON).grid(row=0, column=0, padx=(20, 12))
         datos = ctk.CTkFrame(self.cabecera_chat, fg_color="transparent")
         datos.grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(datos, text=chat.nombre, font=fuente(16, "bold"), text_color=TEXTO, anchor="w").pack(anchor="w")
@@ -3152,21 +3173,19 @@ class App:
         acciones = ctk.CTkFrame(self.cabecera_chat, fg_color="transparent")
         acciones.grid(row=0, column=2, padx=(8, 20))
         # Selector Automático / Manual
-        selector = ctk.CTkFrame(acciones, fg_color=FONDO, corner_radius=10, border_width=1, border_color=BORDE)
-        selector.pack(side="left", padx=(0, 12))
-        for etiqueta, manual in (("🤖 Automático", False), ("✋ Manual", True)):
+        for etiqueta, manual in (("🤖  Automático", False), ("⚡  Manual", True)):
             activo = chat.manual == manual
-            ctk.CTkButton(selector, text=etiqueta, width=104, height=30, corner_radius=8, font=fuente(12, "bold"),
-                          fg_color=RELLENO if activo else "transparent",
-                          hover_color=RELLENO_HOVER if activo else BORDE,
+            ctk.CTkButton(acciones, text=etiqueta, width=118, height=38, corner_radius=19, font=fuente(12, "bold"),
+                          fg_color=RELLENO if activo else PANEL, hover_color=RELLENO_HOVER if activo else SELECCION,
+                          border_width=2, border_color=NEON if activo else NEON_SUAVE,
                           text_color="white" if activo else TEXTO_SUAVE,
-                          command=None if activo else self.cambiar_modo).pack(side="left", padx=3, pady=3)
-        ctk.CTkButton(acciones, text="❓ Preguntar si finaliza", command=self.preguntar_cierre, width=160, height=36,
-                      corner_radius=10, font=fuente(12), fg_color=PANEL, hover_color=FONDO, text_color=TEXTO,
-                      border_width=1, border_color=BORDE).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(acciones, text="✔ Finalizar", command=self.finalizar_conversacion, width=110, height=36,
-                      corner_radius=10, font=fuente(12, "bold"), fg_color=RELLENO, hover_color=RELLENO_HOVER,
-                      border_width=1, border_color=ACENTO, text_color="white").pack(side="left")
+                          command=None if activo else self.cambiar_modo).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(acciones, text="❔  Preguntar si finaliza", command=self.preguntar_cierre, width=170, height=38,
+                      corner_radius=19, font=fuente(12), fg_color=PANEL, hover_color=SELECCION, text_color=TEXTO,
+                      border_width=2, border_color=NEON_SUAVE).pack(side="left", padx=(4, 8))
+        ctk.CTkButton(acciones, text="✔  Finalizar", command=self.finalizar_conversacion, width=118, height=38,
+                      corner_radius=19, font=fuente(12, "bold"), fg_color="#053B2E", hover_color="#065F46",
+                      border_width=2, border_color=VERDE, text_color="white").pack(side="left")
 
     def burbuja(self, fila: int, m: Mensaje):
         if m.rol == "sistema":  # ficha interna con la solicitud recogida por el menú
@@ -3180,7 +3199,7 @@ class App:
         contenedor = ctk.CTkFrame(self.burbujas, fg_color="transparent")
         contenedor.grid(row=fila, column=0, sticky="w" if del_cliente else "e", padx=22, pady=3)
         globo = ctk.CTkFrame(contenedor, fg_color=BURBUJA_CLIENTE if del_cliente else BURBUJA_NEGOCIO, corner_radius=14,
-                             border_width=1 if del_cliente else 0, border_color=BORDE)
+                             border_width=1, border_color=BORDE_CLIENTE if del_cliente else BORDE_NEGOCIO)
         globo.pack()
         if m.imagen and Path(m.imagen).exists():
             try:
@@ -3827,14 +3846,131 @@ def dibujar_emblema(tam: int, color: str) -> Image.Image:
     return base.resize((tam, tam), Image.LANCZOS)
 
 
+class DialogoCita(ctk.CTkToplevel):
+    """Ventana para anotar a mano una cita en la agenda (p. ej. una que se agendó por teléfono días antes), o para
+    cambiar o borrar una que ya está."""
+
+    def __init__(self, app: "App", fecha, inicio: int, cita: dict | None = None):
+        super().__init__(app.raiz, fg_color=PANEL)
+        self.app, self.cita = app, cita
+        self.title("Editar cita" if cita else "Nueva cita")
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        self._confirmar_cruce = False
+        servicios = [s["nombre"] for s in app.recepcion.menu["servicios"]]
+        con_duracion = [n for n in servicios
+                        if app.agenda.duracion(next(s for s in app.recepcion.menu["servicios"] if s["nombre"] == n))]
+        self.opciones_servicio = con_duracion + [n for n in servicios if n not in con_duracion] + ["Otro"]
+
+        ctk.CTkLabel(self, text="✏️  Editar cita" if cita else "➕  Nueva cita en la agenda", font=fuente(17, "bold"),
+                     text_color=TEXTO).grid(row=0, column=0, columnspan=2, sticky="w", padx=22, pady=(18, 10))
+        estilo = dict(height=36, corner_radius=12, border_width=1, border_color=NEON_SUAVE, fg_color=FONDO,
+                      text_color=TEXTO, font=fuente(13))
+        self.campos: dict[str, ctk.CTkEntry] = {}
+
+        def campo(fila: int, columna: int, etiqueta: str, clave: str, valor: str = "", ancho: int = 200,
+                  ayuda: str = ""):
+            ctk.CTkLabel(self, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).grid(
+                row=fila, column=columna, sticky="w", padx=(22 if columna == 0 else 8, 8))
+            caja = ctk.CTkEntry(self, width=ancho, placeholder_text=ayuda, **estilo)
+            caja.grid(row=fila + 1, column=columna, sticky="w", padx=(22 if columna == 0 else 8, 22 if columna else 8),
+                      pady=(0, 10))
+            if valor:
+                caja.insert(0, valor)
+            self.campos[clave] = caja
+
+        c = cita or {}
+        campo(1, 0, "📅 Fecha", "fecha", f"{fecha:%d/%m/%Y}", ayuda="dd/mm/aaaa")
+        campo(1, 1, "🕒 Hora de inicio", "hora", hora_texto(c.get("inicio", inicio)), ayuda="ej. 3:30 pm")
+        ctk.CTkLabel(self, text="🩺 Servicio", font=fuente(11, "bold"), text_color=TEXTO_SUAVE).grid(
+            row=3, column=0, sticky="w", padx=(22, 8))
+        self.servicio = ctk.CTkComboBox(self, values=self.opciones_servicio, width=200, height=36, corner_radius=12,
+                                        border_width=1, border_color=NEON_SUAVE, fg_color=FONDO, button_color=RELLENO,
+                                        dropdown_fg_color=PANEL, font=fuente(13), command=self._al_elegir_servicio)
+        self.servicio.grid(row=4, column=0, sticky="w", padx=(22, 8), pady=(0, 10))
+        self.servicio.set(c.get("servicio") or (con_duracion[0] if con_duracion else "Otro"))
+        duracion = c.get("dur") or app.agenda.duracion(self._servicio_dict(self.servicio.get())) or 30
+        campo(3, 1, "⏱ Duración (minutos)", "dur", str(duracion))
+        campo(5, 0, "👤 Cliente", "cliente", c.get("cliente", ""), ayuda="Nombre del propietario")
+        campo(5, 1, "🐾 Mascota", "mascota", c.get("mascota", ""), ayuda="Nombre de la mascota")
+        campo(7, 0, "📞 Teléfono (opcional)", "telefono", c.get("telefono", ""))
+        campo(7, 1, "📝 Nota (opcional)", "nota", c.get("nota", ""))
+        self.aviso = ctk.CTkLabel(self, text="", font=fuente(12), text_color="#FDB022", wraplength=420, justify="left")
+        self.aviso.grid(row=9, column=0, columnspan=2, sticky="w", padx=22)
+
+        botones = ctk.CTkFrame(self, fg_color="transparent")
+        botones.grid(row=10, column=0, columnspan=2, sticky="ew", padx=22, pady=(8, 18))
+        ctk.CTkButton(botones, text="💾  Guardar", width=130, height=38, corner_radius=19, font=fuente(13, "bold"),
+                      fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=2, border_color=NEON,
+                      command=self.guardar).pack(side="right")
+        ctk.CTkButton(botones, text="Cancelar", width=100, height=38, corner_radius=19, font=fuente(13),
+                      fg_color=PANEL, hover_color=SELECCION, border_width=1, border_color=NEON_SUAVE,
+                      command=self.destroy).pack(side="right", padx=8)
+        if cita:
+            ctk.CTkButton(botones, text="🗑  Borrar cita", width=120, height=38, corner_radius=19, font=fuente(13),
+                          fg_color="#3A1218", hover_color="#5A1A22", border_width=1, border_color="#F97066",
+                          command=self.borrar).pack(side="left")
+        self.after(150, self.campos["cliente" if not cita else "hora"].focus)
+
+    def _servicio_dict(self, nombre: str) -> dict | None:
+        return next((s for s in self.app.recepcion.menu["servicios"] if s["nombre"] == nombre), None)
+
+    def _al_elegir_servicio(self, nombre: str):
+        duracion = self.app.agenda.duracion(self._servicio_dict(nombre))
+        if duracion:
+            self.campos["dur"].delete(0, "end")
+            self.campos["dur"].insert(0, str(duracion))
+
+    def guardar(self):
+        v = {k: caja.get().strip() for k, caja in self.campos.items()}
+        fecha, inicio = leer_fecha(v["fecha"]), leer_hora(v["hora"])
+        if fecha is None or inicio is None:
+            self.aviso.configure(text="⚠ Revise la fecha (dd/mm/aaaa) y la hora (ej. 3:30 pm).", text_color="#F97066")
+            return
+        if not v["dur"].isdigit() or not 5 <= int(v["dur"]) <= 480:
+            self.aviso.configure(text="⚠ La duración va en minutos (ej. 30).", text_color="#F97066")
+            return
+        duracion = int(v["dur"])
+        ignorar = self.cita["id"] if self.cita else None
+        cruce = next((c for c in self.app.agenda.del_dia(fecha) if c["id"] != ignorar
+                      and c["inicio"] < inicio + duracion and inicio < c["inicio"] + c["dur"]), None)
+        abre, cierra, _ = self.app.agenda.horario(fecha)
+        if (cruce or inicio < abre or inicio + duracion > cierra) and not self._confirmar_cruce:
+            motivo = (f"se cruza con {cruce.get('mascota') or cruce.get('servicio') or 'otra cita'} "
+                      f"({hora_texto(cruce['inicio'])})" if cruce else "queda fuera del horario de atención")
+            self.aviso.configure(text=f"⚠ Esta cita {motivo}. Pulse Guardar otra vez para guardarla igual.")
+            self._confirmar_cruce = True
+            return
+        datos = dict(servicio=self.servicio.get(), cliente=v["cliente"], mascota=v["mascota"],
+                     telefono=v["telefono"], nota=v["nota"])
+        if self.cita:
+            self.app.agenda.actualizar(self.cita["id"], fecha=fecha.isoformat(), inicio=inicio, dur=duracion,
+                                       estado="confirmada" if self.cita["estado"] == "bloqueo" else self.cita["estado"],
+                                       **datos)
+        else:
+            self.app.agenda.reservar(fecha, inicio, duracion, "confirmada", **datos)
+        self.app.barra_agenda.fecha = fecha
+        self.app.barra_agenda.redibujar()
+        self.app.aviso.configure(text=f"📅 Cita guardada: {dia_texto(fecha)} a las {hora_texto(inicio)}"
+                                 f"{' · ' + v['mascota'] if v['mascota'] else ''}", text_color=ACENTO)
+        self.destroy()
+
+    def borrar(self):
+        if messagebox.askyesno("Borrar cita", "¿Borrar esta cita de la agenda?\n\nNo se le avisa nada al cliente.",
+                               parent=self):
+            self.app.agenda.quitar(self.cita["id"])
+            self.destroy()
+
+
 class BarraAgenda(ctk.CTkFrame):
     """Agenda del día como una barra, abajo en la ventana: cada casilla son 15 minutos. Clic (o arrastrar) en una
     casilla libre la marca ocupada; clic en una ocupada a mano la libera; clic en una cita muestra sus opciones."""
 
-    LIBRE, LIBRE_PASADA, BLOQUEO, ALMUERZO = "#1B2B45", "#0F1828", "#475467", "#3B2F12"
+    LIBRE, LIBRE_PASADA, BLOQUEO, ALMUERZO = "#0C2347", "#071429", "#475467", "#3B2F12"
 
     def __init__(self, padre, app: "App"):
-        super().__init__(padre, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL)
+        super().__init__(padre, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL, border_width=2,
+                         border_color=NEON)
         self.app = app
         self.fecha = datetime.now().date()
         self.casillas: list[tuple[int, int, int]] = []  # (x0, x1, minuto de inicio)
@@ -3849,6 +3985,9 @@ class BarraAgenda(ctk.CTkFrame):
         self.etiqueta_dia.pack(side="left")
         ctk.CTkButton(arriba, text="›", command=lambda: self.mover_dia(1), **estilo).pack(side="left", padx=4)
         ctk.CTkButton(arriba, text="Hoy", command=self.ir_a_hoy, **{**estilo, "width": 46}).pack(side="left", padx=4)
+        ctk.CTkButton(arriba, text="＋  Nueva cita", command=self.nueva_cita,
+                      **{**estilo, "width": 110, "fg_color": RELLENO, "border_width": 1, "border_color": NEON}
+                      ).pack(side="left", padx=(10, 4))
         self.conteo = ctk.CTkLabel(arriba, text="", font=fuente(11), text_color=TEXTO_SUAVE)
         self.conteo.pack(side="right")
         self.info = ctk.CTkLabel(self, text="", font=fuente(11), text_color=TEXTO_SUAVE, anchor="w", height=18)
@@ -3860,12 +3999,13 @@ class BarraAgenda(ctk.CTkFrame):
         self.lienzo.bind("<Leave>", lambda _e: self.info.configure(text=self._ayuda()))
         self.lienzo.bind("<ButtonPress-1>", self._al_presionar)
         self.lienzo.bind("<B1-Motion>", self._al_arrastrar)
-        self.lienzo.bind("<ButtonRelease-1>", lambda _e: setattr(self, "_modo_arrastre", None))
+        self.lienzo.bind("<ButtonRelease-1>", self._al_soltar)
         self.info.configure(text=self._ayuda())
 
     @staticmethod
     def _ayuda() -> str:
-        return "Clic o arrastre sobre casillas libres para marcarlas ocupadas · clic en una cita para ver sus opciones"
+        return ("Clic en una casilla libre: agendar una cita o marcarla ocupada · arrastre para ocupar varias · "
+                "clic en una cita: editarla o liberarla")
 
     # ---- navegación
 
@@ -3976,10 +4116,11 @@ class BarraAgenda(ctk.CTkFrame):
             else:
                 quien = " · ".join(x for x in (cita.get("cliente"), cita.get("mascota")) if x)
                 tipo = "⏳ apartado por el cliente, falta confirmar" if estado == "pendiente" else "✅ confirmada"
-                texto = f"{rango} · {cita.get('servicio', '')} · {quien} · {tipo} — clic para opciones"
+                nota = f" · 📝 {cita['nota']}" if cita.get("nota") else ""
+                texto = f"{rango} · {cita.get('servicio', '')} · {quien} · {tipo}{nota} — clic para opciones"
         else:
             texto = {"almuerzo": f"{hora} · Almuerzo", "pasada": f"{hora} · ya pasó"}.get(
-                estado, f"{hora} · libre — clic para marcar ocupado")
+                estado, f"{hora} · libre — clic para agendar una cita o marcar ocupado")
         self.info.configure(text=texto)
 
     def _al_presionar(self, e):
@@ -3988,8 +4129,8 @@ class BarraAgenda(ctk.CTkFrame):
             return
         estado, cita = self.estado_en(minuto)
         if estado == "libre":
-            self._modo_arrastre = "bloquear"
-            self._aplicar(minuto)
+            # Si suelta sin arrastrar, se le pregunta qué hacer; si arrastra, se marcan ocupadas.
+            self._modo_arrastre, self._inicio_arrastre = "esperando", minuto
         elif estado == "bloqueo":
             self._modo_arrastre = "liberar"
             self._aplicar(minuto)
@@ -3998,8 +4139,31 @@ class BarraAgenda(ctk.CTkFrame):
 
     def _al_arrastrar(self, e):
         minuto = self._minuto_en(e.x)
-        if minuto is not None and self._modo_arrastre:
-            self._aplicar(minuto)
+        if minuto is None or not self._modo_arrastre:
+            return
+        if self._modo_arrastre == "esperando":
+            if minuto == self._inicio_arrastre:
+                return
+            self._modo_arrastre = "bloquear"
+            self._aplicar(self._inicio_arrastre)
+        self._aplicar(minuto)
+
+    def _al_soltar(self, e):
+        if self._modo_arrastre == "esperando":
+            minuto = self._inicio_arrastre
+            menu = tk.Menu(self, tearoff=0)
+            menu.add_command(label=f"➕  Agendar una cita a las {hora_texto(minuto)}…",
+                             command=lambda: DialogoCita(self.app, self.fecha, minuto))
+            menu.add_command(label="⛔  Marcar ocupado (15 min)",
+                             command=lambda: self.app.agenda.reservar(self.fecha, minuto, PASO_AGENDA, "bloqueo",
+                                                                      servicio="Ocupado"))
+            menu.tk_popup(e.x_root, e.y_root)
+        self._modo_arrastre = None
+
+    def nueva_cita(self):
+        """Cita anotada a mano: propone la primera hora libre del día que se está viendo."""
+        libres = self.app.agenda.libres(self.fecha, PASO_AGENDA, 1)
+        DialogoCita(self.app, self.fecha, libres[0] if libres else self.app.agenda.horario(self.fecha)[0])
 
     def _aplicar(self, minuto: int):
         estado, cita = self.estado_en(minuto)
@@ -4010,6 +4174,7 @@ class BarraAgenda(ctk.CTkFrame):
 
     def _menu_cita(self, e, cita: dict):
         menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="✏️  Editar cita…", command=lambda: DialogoCita(self.app, self.fecha, cita["inicio"], cita))
         clave = cita.get("clave")
         if clave and clave in self.app.chats:
             menu.add_command(label=f"💬  Abrir el chat de {cita.get('cliente') or 'este cliente'}",

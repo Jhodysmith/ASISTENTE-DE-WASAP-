@@ -22,18 +22,17 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
 CACHE = DATOS / "examenes.json"  # última lista recibida: la alerta sale aunque no haya internet al encender
 CARPETA = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
-FONDO, PANEL, PANEL_2, PANEL_3 = "#070C18", "#0E1729", "#142037", "#1A2945"
-TEXTO, SUAVE, BORDE = "#EEF3FF", "#8FA3C0", "#22324F"
-ACENTO, VIOLETA, VERDE, AMBAR, ROJO, NARANJA = "#38D6F5", "#8B7CF6", "#10C98F", "#F7B23B", "#F5476A", "#FF8A3D"
-TEAL = "#4FD1A5"
-REAPARECER_MIN = 15  # la alerta reducida vuelve a abrirse sola a los 15 minutos
+FONDO, PANEL, PANEL_2, PANEL_3 = "#F3F6FB", "#FFFFFF", "#EEF2F8", "#E2E8F2"
+TEXTO, SUAVE, BORDE = "#0F1B2D", "#5B6B82", "#D5DDEA"
+ACENTO, VIOLETA, VERDE, AMBAR, ROJO, NARANJA = "#0891B2", "#7C3AED", "#059669", "#D97706", "#E11D48", "#EA580C"
+TEAL = "#0D9488"
 
 
 def fuente(tam: int, peso: str = "normal") -> ctk.CTkFont:
@@ -118,7 +117,7 @@ def boton(padre, texto: str, color: str, comando, solido: bool = True, alto: int
     """Botón redondeado: sólido (color de fondo) o suave (fondo tenue y borde del color)."""
     if solido:
         estilo = dict(fg_color=color, hover_color=mezclar(color, "#FFFFFF", 0.18),
-                      text_color="#06101F" if color in (ACENTO, VERDE, AMBAR, TEAL, NARANJA) else "white")
+                      text_color="white")
     else:
         estilo = dict(fg_color=mezclar(PANEL, color, 0.12), hover_color=mezclar(PANEL, color, 0.26), text_color=color,
                       border_width=1, border_color=mezclar(PANEL, color, 0.55))
@@ -151,7 +150,7 @@ class Degradado(tk.Canvas):
             self.create_text(22, alto / 2 - (10 if self.subtitulo else 0), text=self.titulo, anchor="w",
                              fill="white", font=("Segoe UI Semibold", 17))
         if self.subtitulo:
-            self.create_text(22, alto / 2 + 15, text=self.subtitulo, anchor="w", fill="#F3E8FF",
+            self.create_text(22, alto / 2 + 15, text=self.subtitulo, anchor="w", fill="#FFF1F5",
                              font=("Segoe UI", 10))
 
 
@@ -253,7 +252,7 @@ class Formulario(ctk.CTkToplevel):
         self.transient(app.raiz)
         self.after(150, self.grab_set)
         self.after(200, lambda: self.iconbitmap(str(CARPETA / "icono.ico")) if (CARPETA / "icono.ico").exists() else None)
-        Degradado(self, (color, mezclar(color, FONDO, 0.55)), 78,
+        Degradado(self, (color, VIOLETA if color != VIOLETA else ROJO), 78,
                   "🔍  Reporte de ecografía" if ecografia else "🧪  Nuevo examen pendiente",
                   "Les llega a todos los doctores conectados y se recuerda solo.").pack(fill="x")
 
@@ -294,7 +293,7 @@ class Formulario(ctk.CTkToplevel):
         rejilla.pack(fill="x", padx=10)
         self.chips: dict[str, ctk.CTkButton] = {}
         for i, tipo in enumerate(nx.TIPOS_EXAMEN):
-            b = ctk.CTkButton(rejilla, text=tipo, height=34, corner_radius=17, font=fuente(11, "bold"), width=60,
+            b = ctk.CTkButton(rejilla, text=tipo, height=34, corner_radius=17, font=fuente(11), width=60,
                               command=lambda t=tipo: self.elegir(t))
             b.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
             self.chips[tipo] = b
@@ -341,7 +340,7 @@ class Formulario(ctk.CTkToplevel):
         for t, b in self.chips.items():
             activo = t == tipo
             color = color_examen(t)
-            b.configure(fg_color=color if activo else PANEL_2, text_color="#06101F" if activo else TEXTO,
+            b.configure(fg_color=color if activo else PANEL_2, text_color="white" if activo else TEXTO,
                         hover_color=mezclar(color, "#FFFFFF", 0.15) if activo else PANEL_3,
                         border_width=1, border_color=color if activo else BORDE)
         if tipo == "Otro":
@@ -496,87 +495,103 @@ def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande
     return t
 
 
-class Alerta(ctk.CTkToplevel):
-    """Ventana emergente con los exámenes por leer hoy. Queda encima de todo y no se puede cerrar: solo se quita
-    cuando todos están marcados como leídos. "Reducir" la deja como una pastilla que vuelve a abrirse sola."""
+class Alerta(tk.Toplevel):
+    """Franja flotante (arriba a la derecha, encima de todo) con el número de exámenes por atender. Al tocarla se
+    despliega la lista para marcar los reportados; se vuelve a recoger con "Ocultar lista". No tiene botón de
+    cerrar: solo se quita cuando todos están reportados. Se puede arrastrar para moverla."""
+
+    ANCHO, ALTO_FRANJA = 540, 86
 
     def __init__(self, app: "App"):
-        super().__init__(app.raiz, fg_color=FONDO)
+        super().__init__(app.raiz, bg=BORDE)
         self.app = app
-        self.title("Exámenes por leer hoy")
+        self.title("Exámenes por atender hoy")
+        self.overrideredirect(True)  # sin barra de título: no se puede cerrar ni minimizar
         self.attributes("-topmost", True)
-        self.protocol("WM_DELETE_WINDOW", self.reducir)  # la X no la cierra: la reduce
-        self.after(200, lambda: self.iconbitmap(str(CARPETA / "icono.ico")) if (CARPETA / "icono.ico").exists() else None)
-        self.minsize(480, 380)
-        ancho, alto = 540, min(620, self.winfo_screenheight() - 140)
-        x = self.winfo_screenwidth() - ancho - 40
-        self.geometry(f"{ancho}x{alto}+{max(0, x)}+60")
-        self.cabecera = Degradado(self, (ROJO, VIOLETA), 86)
+        self.abierta = False
+        self.x = max(0, self.winfo_screenwidth() - self.ANCHO - 30)
+        self.y = 30
+        marco = tk.Frame(self, bg=FONDO)
+        marco.pack(fill="both", expand=True, padx=1, pady=1)
+        self.cabecera = Degradado(marco, (ROJO, VIOLETA), self.ALTO_FRANJA)
+        self.cabecera.configure(cursor="hand2")
         self.cabecera.pack(fill="x")
-        pie = ctk.CTkFrame(self, fg_color="transparent")
+        self.cuerpo = ctk.CTkFrame(marco, fg_color=FONDO, corner_radius=0)
+        pie = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
         pie.pack(side="bottom", fill="x", padx=16, pady=(0, 14))
-        boton(pie, f"Reducir ({REAPARECER_MIN} min)", SUAVE, self.reducir, solido=False, alto=38).pack(side="right")
-        self.resumen = ctk.CTkLabel(pie, text="", font=fuente(12), text_color=SUAVE)
+        boton(pie, "▴  Ocultar lista", SUAVE, self.alternar, solido=False, alto=38).pack(side="right")
+        self.resumen = ctk.CTkLabel(pie, text="", font=fuente(12, "bold"), text_color=ROJO)
         self.resumen.pack(side="left")
-        self.lista = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.lista = ctk.CTkScrollableFrame(self.cuerpo, fg_color="transparent")
         self.lista.pack(fill="both", expand=True, padx=12, pady=10)
-        self.pastilla: tk.Toplevel | None = None
-        self._reabrir = None
+        self._desde = None
+        self.cabecera.bind("<ButtonPress-1>", self._presionar)
+        self.cabecera.bind("<B1-Motion>", self._arrastrar)
+        self.cabecera.bind("<ButtonRelease-1>", self._soltar)
+        self._colocar()
         self.pintar()
         self.vigilar_frente()
+
+    def _colocar(self):
+        alto = min(640, self.winfo_screenheight() - 120) if self.abierta else self.ALTO_FRANJA + 2
+        self.geometry(f"{self.ANCHO}x{alto}+{self.x}+{self.y}")
+
+    # ---- tocar (abrir/recoger) o arrastrar la franja
+    def _presionar(self, e):
+        self._desde = (e.x_root, e.y_root, self.x, self.y, False)
+
+    def _arrastrar(self, e):
+        if not self._desde:
+            return
+        x0, y0, vx, vy, movida = self._desde
+        if movida or abs(e.x_root - x0) + abs(e.y_root - y0) > 5:
+            self.x = max(0, min(self.winfo_screenwidth() - 80, vx + e.x_root - x0))
+            self.y = max(0, min(self.winfo_screenheight() - 60, vy + e.y_root - y0))
+            self._desde = (x0, y0, vx, vy, True)
+            self.geometry(f"+{self.x}+{self.y}")
+
+    def _soltar(self, _e):
+        movida = bool(self._desde and self._desde[4])
+        self._desde = None
+        if not movida:
+            self.alternar()
+
+    def alternar(self):
+        self.abierta = not self.abierta
+        if self.abierta:
+            self.cuerpo.pack(fill="both", expand=True)
+        else:
+            self.cuerpo.pack_forget()
+        self._colocar()
+        self.pintar()
+        self.lift()
 
     def pintar(self):
         pendientes = self.app.por_leer
         n = len(pendientes)
         urgentes = sum(1 for _k, e in pendientes if nx.prioritario(e))
-        self.cabecera.textos(f"🔔  {n} {'exámenes' if n != 1 else 'examen'} por atender hoy",
-                             "Esta ventana se quita cuando todos estén leídos.")
-        self.resumen.configure(text=f"⚠ {urgentes} prioritario{'s' if urgentes != 1 else ''}" if urgentes else "",
-                               text_color=ROJO)
+        titulo = f"🔔  {n} {'exámenes' if n != 1 else 'examen'} por atender hoy"
+        if urgentes:
+            titulo += f"  ·  ⚠ {urgentes}"
+        self.cabecera.textos(titulo, "Marque cada examen cuando lo reporte. La alerta se quita al reportarlos todos."
+                             if self.abierta else "Toque aquí para ver los exámenes y marcar los reportados  ▾")
+        self.resumen.configure(text=f"⚠ {urgentes} prioritario{'s' if urgentes != 1 else ''}" if urgentes else "")
+        if not self.abierta:
+            return
         for w in self.lista.winfo_children():
             w.destroy()
         for k, e in pendientes:
             tarjeta_examen(self.lista, self.app, k, e, "hoy", grande=True)
-        if self.pastilla:
-            self.pastilla.texto.configure(text=f"🔔  {n} por leer")
 
     def vigilar_frente(self):
-        """Si la minimizan, vuelve a aparecer (solo se puede reducir con el botón)."""
+        """Siempre visible y encima de las demás ventanas mientras haya exámenes por atender."""
         if not self.winfo_exists():
             return
-        if self.pastilla is None and self.state() == "iconic":
+        if self.state() != "normal":
             self.deiconify()
-            self.lift()
-        self.after(3000, self.vigilar_frente)
-
-    def reducir(self):
-        if self.pastilla is not None:
-            return
-        self.withdraw()
-        p = self.pastilla = tk.Toplevel(self)
-        p.overrideredirect(True)
-        p.attributes("-topmost", True)
-        p.configure(bg=ROJO)
-        p.texto = tk.Label(p, text=f"🔔  {len(self.app.por_leer)} por leer", font=("Segoe UI Semibold", 12),
-                           fg="white", bg=ROJO, padx=18, pady=10, cursor="hand2")
-        p.texto.pack()
-        p.update_idletasks()
-        p.geometry(f"+{p.winfo_screenwidth() - p.winfo_reqwidth() - 24}+"
-                   f"{p.winfo_screenheight() - p.winfo_reqheight() - 70}")
-        p.texto.bind("<Button-1>", lambda _e: self.abrir())
-        self._reabrir = self.after(REAPARECER_MIN * 60 * 1000, self.abrir)
-
-    def abrir(self):
-        if self._reabrir:
-            self.after_cancel(self._reabrir)
-            self._reabrir = None
-        if self.pastilla is not None:
-            self.pastilla.destroy()
-            self.pastilla = None
-        self.deiconify()
         self.attributes("-topmost", True)
         self.lift()
-        self.focus_force()
+        self.after(4000, self.vigilar_frente)
 
 
 class Aviso(tk.Toplevel):
@@ -814,8 +829,6 @@ class App:
             else:
                 self.alerta.pintar()
         elif self.alerta is not None:
-            if self.alerta.pastilla:
-                self.alerta.pastilla.destroy()
             self.alerta.destroy()
             self.alerta = None
             Aviso(self.raiz, "✔ Todo al día", "No quedan exámenes por leer hoy.", VERDE, 5)
@@ -943,7 +956,7 @@ def main():
     if not una_sola_vez():
         return
     DATOS.mkdir(parents=True, exist_ok=True)
-    ctk.set_appearance_mode("dark")
+    ctk.set_appearance_mode("light")
     raiz = ctk.CTk()
     App(raiz)
     if "--minimizado" in sys.argv:  # al encender el PC: solo la alerta, si hay algo por leer

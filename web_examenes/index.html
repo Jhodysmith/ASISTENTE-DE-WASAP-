@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#070C18">
+<meta name="theme-color" content="#F3F6FB">
 <title>Exámenes Vet</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono-192.png">
@@ -12,9 +12,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root {
-    --fondo: #070C18; --panel: #0E1729; --panel2: #142037; --panel3: #1A2945; --texto: #EEF3FF; --suave: #8FA3C0;
-    --borde: #22324F; --acento: #38D6F5; --violeta: #8B7CF6; --verde: #10C98F; --ambar: #F7B23B;
-    --rojo: #F5476A; --naranja: #FF8A3D; --teal: #4FD1A5;
+    --fondo: #F3F6FB; --panel: #FFFFFF; --panel2: #EEF2F8; --panel3: #E2E8F2; --texto: #0F1B2D; --suave: #5B6B82;
+    --borde: #D5DDEA; --acento: #0891B2; --violeta: #7C3AED; --verde: #059669; --ambar: #D97706;
+    --rojo: #E11D48; --naranja: #EA580C; --teal: #0D9488;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--fondo); color: var(--texto);
@@ -36,7 +36,7 @@
   .cifra b { display: block; font-size: 26px; line-height: 1.1; color: var(--suave); }
   .acciones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
   .btn { width: 100%; padding: 13px; font-weight: 700; border-radius: 24px; }
-  .btn-acento { background: var(--acento); color: #06101F; }
+  .btn-acento { background: var(--acento); color: #fff; }
   .btn-violeta { background: var(--violeta); color: #fff; }
   .btn-gris { background: var(--panel2); color: var(--suave); border: 1px solid var(--borde); }
   .pestanas { display: flex; background: var(--panel); border-radius: 20px; padding: 4px; margin: 14px 0 6px; }
@@ -59,7 +59,7 @@
     background: color-mix(in srgb, var(--k) 18%, var(--panel)); }
   .detalle { font-size: 12px; color: var(--suave); }
   .botones { display: flex; flex-direction: column; gap: 6px; flex: none; }
-  .btn-leido { background: var(--verde); color: #06101F; padding: 9px 14px; border-radius: 20px; font-weight: 700;
+  .btn-leido { background: var(--verde); color: #fff; padding: 9px 14px; border-radius: 20px; font-weight: 700;
     white-space: nowrap; }
   .btn-recogido { background: color-mix(in srgb, var(--naranja) 12%, var(--panel)); color: var(--naranja);
     border: 1px solid color-mix(in srgb, var(--naranja) 55%, var(--panel)); padding: 8px 12px; border-radius: 20px;
@@ -81,28 +81,28 @@
   .tipos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .tipos button { background: var(--panel2); color: var(--texto); border: 1px solid var(--borde); border-radius: 17px;
     padding: 8px 4px; font-weight: 700; font-size: 12px; }
-  .tipos button.activo { background: var(--k); border-color: var(--k); color: #06101F; }
+  .tipos button.activo { background: var(--k); border-color: var(--k); color: #fff; }
   .lab { background: color-mix(in srgb, var(--naranja) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--naranja) 40%, var(--panel));
     border-radius: 14px; padding: 12px 14px; margin-top: 16px; }
   .lab label.interruptor { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; color: var(--texto);
     letter-spacing: 0; cursor: pointer; }
   .lab input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--naranja); flex: none; }
   .lab .texto { font-size: 12px; color: color-mix(in srgb, var(--naranja) 65%, var(--texto)); margin-top: 6px; }
-  /* Alerta: no se quita hasta que todo esté leído */
-  .alerta { position: fixed; inset: 0; background: var(--fondo); z-index: 10; display: flex; flex-direction: column; }
-  .alerta .cab { background: linear-gradient(90deg, var(--rojo), var(--violeta));
-    padding: calc(18px + env(safe-area-inset-top)) 18px 14px; }
-  .alerta h2 { margin: 0; font-size: 20px; color: #fff; }
-  .alerta .sub { color: #F3E8FF; font-size: 12px; }
-  .alerta .lista { flex: 1; overflow-y: auto; padding: 10px 14px; }
-  .alerta .pie { padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between;
-    align-items: center; color: var(--rojo); font-size: 13px; }
-  .btn-reducir { background: var(--panel2); color: var(--suave); padding: 10px 16px; border-radius: 18px;
+  /* Alerta: franja con el número de pendientes; al tocarla se despliega la lista. Se quita al reportar todos. */
+  .alerta { position: fixed; left: 0; right: 0; top: 0; z-index: 10; display: flex; flex-direction: column; }
+  .alerta.abierta { bottom: 0; background: var(--fondo); }
+  .alerta .cab { background: linear-gradient(90deg, var(--rojo), var(--violeta)); cursor: pointer;
+    padding: calc(14px + env(safe-area-inset-top)) 18px 12px; box-shadow: 0 6px 20px rgba(15,27,45,.25); }
+  .alerta h2 { margin: 0; font-size: 19px; color: #fff; }
+  .alerta .sub { color: #FFF1F5; font-size: 12px; }
+  .alerta .lista, .alerta .pie { display: none; }
+  .alerta.abierta .lista { display: block; flex: 1; overflow-y: auto; padding: 10px 14px; }
+  .alerta.abierta .pie { display: flex; padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); justify-content: space-between;
+    align-items: center; color: var(--rojo); font-size: 13px; font-weight: 700; }
+  .btn-reducir { background: var(--panel); color: var(--suave); padding: 10px 16px; border-radius: 18px;
     border: 1px solid var(--borde); }
-  .pastilla { position: fixed; right: 14px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 9;
-    background: var(--rojo); color: #fff; font-weight: 700; padding: 12px 18px; border-radius: 24px;
-    box-shadow: 0 6px 22px rgba(0,0,0,.5); }
-  .hoja { position: fixed; inset: 0; background: rgba(3, 6, 12, .9); z-index: 8; display: flex; justify-content: center; }
+  body.con-alerta main { padding-top: 84px; }
+  .hoja { position: fixed; inset: 0; background: rgba(15, 27, 45, .45); z-index: 8; display: flex; justify-content: center; }
   .hoja .caja { background: var(--fondo); width: 100%; max-width: 520px; display: flex; flex-direction: column; height: 100%; }
   .hoja .cab { padding: calc(18px + env(safe-area-inset-top)) 18px 14px; background: linear-gradient(90deg, var(--c, var(--acento)), color-mix(in srgb, var(--c, var(--acento)) 45%, var(--fondo))); }
   .hoja .cab h2 { margin: 0; color: #fff; font-size: 19px; }
@@ -111,9 +111,9 @@
   .hoja .pie { padding: 10px 18px calc(14px + env(safe-area-inset-bottom)); background: var(--panel); }
   .fila-botones { display: flex; gap: 8px; }
   .fila-botones .btn-gris { flex: 0 0 34%; }
-  .aviso { position: fixed; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); z-index: 20;
+  .aviso { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 20;
     background: var(--panel); border: 1px solid var(--borde); border-left: 5px solid var(--k, var(--acento));
-    border-radius: 14px; padding: 12px 14px; box-shadow: 0 8px 26px rgba(0,0,0,.55); font-size: 14px;
+    border-radius: 14px; padding: 12px 14px; box-shadow: 0 8px 26px rgba(15,27,45,.18); font-size: 14px;
     animation: entrar .25s ease-out; }
   .aviso b { color: var(--k, var(--acento)); }
   footer { font-size: 12px; color: var(--suave); text-align: center; padding: 10px; }
@@ -194,14 +194,13 @@
 </section>
 
 <section id="alerta" class="alerta oculto">
-  <div class="cab">
+  <div class="cab" id="alerta-cab">
     <h2 id="alerta-titulo"></h2>
-    <div class="sub">Esta ventana se quita cuando todos estén leídos.</div>
+    <div class="sub" id="alerta-sub"></div>
   </div>
   <div class="lista" id="alerta-lista"></div>
-  <div class="pie"><span id="alerta-urgentes"></span><button class="btn-reducir" id="btn-reducir">Reducir (15 min)</button></div>
+  <div class="pie"><span id="alerta-urgentes"></span><button class="btn-reducir" id="btn-reducir">▴ Ocultar lista</button></div>
 </section>
-<button id="pastilla" class="pastilla oculto"></button>
 
 <script src="app.js"></script>
 </body>

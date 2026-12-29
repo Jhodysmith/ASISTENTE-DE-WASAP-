@@ -4,7 +4,6 @@
 const TIPOS = ["Prequirúrgico", "Coprológico", "Ecografía", "Hemograma", "Química sanguínea", "Citología",
   "Patología", "Otro"];
 const ALFABETO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const REAPARECER_MS = 15 * 60 * 1000;
 const HORAS_LABORATORIO = 7;  // "Aún no se lo lleva el laboratorio": aviso a las 7 horas; al otro día, prioritario
 let pestana = "hoy";
 let tipoElegido = "";
@@ -24,7 +23,7 @@ let examenes = {};
 try { examenes = JSON.parse(guardado.leer("examenes", "{}")); } catch { examenes = {}; }
 let version = 0;
 let conocidos = null;
-let reducidaHasta = 0;
+let alertaAbierta = false;
 
 // ---------------------------------------------------------------- utilidades
 const normalizar = (t) => (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -194,20 +193,21 @@ function pintar() {
 }
 
 function pintarAlerta(hoy) {
-  const alerta = $("alerta"), pastilla = $("pastilla");
-  if (!hoy.length) { alerta.classList.add("oculto"); pastilla.classList.add("oculto"); return; }
+  const alerta = $("alerta");
+  if (!hoy.length) { alerta.classList.add("oculto"); document.body.classList.remove("con-alerta"); alertaAbierta = false; return; }
   const n = hoy.length, urgentes = hoy.filter(([, e]) => prioritario(e)).length;
-  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy`;
+  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy` + (urgentes ? ` · ⚠ ${urgentes}` : "");
+  $("alerta-sub").textContent = alertaAbierta ? "Marque cada examen cuando lo reporte. La alerta se quita al reportarlos todos."
+    : "Toque aquí para ver los exámenes y marcar los reportados ▾";
   $("alerta-urgentes").textContent = urgentes ? `⚠ ${urgentes} prioritario${urgentes === 1 ? "" : "s"}` : "";
-  $("alerta-lista").innerHTML = hoy.map(([k, e]) => tarjeta(k, e, "hoy")).join("");
-  pastilla.textContent = `🔔 ${n} por leer`;
-  const reducida = Date.now() < reducidaHasta;
-  alerta.classList.toggle("oculto", reducida);
-  pastilla.classList.toggle("oculto", !reducida);
+  $("alerta-lista").innerHTML = alertaAbierta ? hoy.map(([k, e]) => tarjeta(k, e, "hoy")).join("") : "";
+  alerta.classList.remove("oculto");
+  alerta.classList.toggle("abierta", alertaAbierta);
+  document.body.classList.add("con-alerta");
   const clave = hoyISO() + ":" + hoy.map(([k]) => k).join(",");
   if (avisadosHoy !== clave) {  // una notificación por cada cambio de la lista del día
     avisadosHoy = clave; guardado.poner("avisados_" + hoyISO(), clave);
-    notificar(`🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy`, hoy.map(([, e]) => `${e.paciente} — ${e.examen}`).join("\n"));
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   }
 }
 
@@ -322,7 +322,7 @@ function desconectar(ev) {
   if (!confirm("¿Desconectar este celular? Tendrá que escribir el código otra vez.")) return;
   for (const k of ["codigo", "nombre", "examenes"]) guardado.quitar(k);
   codigo = ""; nombre = ""; examenes = {}; conocidos = null;
-  $("alerta").classList.add("oculto"); $("pastilla").classList.add("oculto");
+  $("alerta").classList.add("oculto"); document.body.classList.remove("con-alerta");
   $("vista-panel").classList.add("oculto"); $("vista-conectar").classList.remove("oculto");
 }
 
@@ -346,10 +346,9 @@ $("f-guardar").onclick = guardarFormulario;
 $("f-otro").addEventListener("input", avisoRecordar);
 $("f-lab").addEventListener("change", avisoRecordar);
 $("btn-desconectar").onclick = desconectar;
-$("btn-reducir").onclick = () => { reducidaHasta = Date.now() + REAPARECER_MS; pintar(); };
-$("pastilla").onclick = () => { reducidaHasta = 0; pintar(); };
+$("btn-reducir").onclick = () => { alertaAbierta = false; pintar(); };
+$("alerta-cab").onclick = () => { alertaAbierta = !alertaAbierta; pintar(); };
 document.addEventListener("visibilitychange", () => { if (!document.hidden) consultar(); });
-setInterval(() => { if (reducidaHasta && Date.now() >= reducidaHasta) { reducidaHasta = 0; pintar(); } }, 30000);
 let diaActual = hoyISO();
 let ultimosHoy = "";
 setInterval(() => {  // al cambiar el día o al cumplirse las 7 horas de una muestra sin recoger

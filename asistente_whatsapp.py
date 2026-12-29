@@ -89,7 +89,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -1962,6 +1962,16 @@ class App:
 
     # ---- construcción de la ventana
 
+    def alternar_ajustes(self):
+        """Muestra u oculta la configuración (respuestas guardadas, menú, Gemini, versión, fondo...)."""
+        self._ajustes_abiertos = not self._ajustes_abiertos
+        if self._ajustes_abiertos:
+            self.panel_ajustes.pack(fill="x", side="bottom", pady=(0, 8), after=self.boton_ajustes)
+            self.boton_ajustes.configure(text="✕   Cerrar configuración", fg_color=SELECCION)
+        else:
+            self.panel_ajustes.pack_forget()
+            self.boton_ajustes.configure(text="⚙   Configuración", fg_color=BOTON)
+
     def cambiar_tema(self):
         """Interruptor "Modo noche": encendido = oscuro, apagado = blanco. La ventana se vuelve a construir con la
         nueva paleta; las conversaciones, el WhatsApp y todo lo demás siguen igual."""
@@ -1978,6 +1988,7 @@ class App:
         info_gemini = (self.info_gemini.cget("text"), self.info_gemini.cget("text_color"))
         info_version = (self.info_version.cget("text"), self.info_version.cget("text_color"))
         fecha_agenda = self.barra_agenda.fecha
+        ajustes_abiertos = getattr(self, "_ajustes_abiertos", False)
         for hijo in self.raiz.winfo_children():
             if not isinstance(hijo, tk.Toplevel):  # burbuja, notificaciones y editores abiertos se quedan
                 hijo.destroy()
@@ -2013,6 +2024,8 @@ class App:
         if notas:
             self.notas.insert(0, notas)
         self.barra_agenda.redibujar()
+        if ajustes_abiertos:
+            self.alternar_ajustes()
 
     def _entrada_suave(self):
         """La ventana aparece con un fundido corto en lugar de golpe."""
@@ -2130,20 +2143,22 @@ class App:
         self.interruptor_tema.pack(fill="x", pady=(0, 10))
         if TEMA == "oscuro":
             self.interruptor_tema.select()
+        # Configuración: todo lo de abajo queda guardado tras el botón de la tuerca (más espacio y más orden).
+        self.panel_ajustes = ajustes = ctk.CTkFrame(pie, fg_color="transparent")
         estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=BOTON,
                           hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, anchor="w", border_width=1,
                           border_color=NEON_SUAVE)
-        brillo_neon(ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav)).pack(fill="x", pady=(0, 6))
-        brillo_neon(ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 10))
-        self.info_menu = ctk.CTkLabel(pie, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
+        brillo_neon(ctk.CTkButton(ajustes, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav)).pack(fill="x", pady=(0, 6))
+        brillo_neon(ctk.CTkButton(ajustes, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 10))
+        self.info_menu = ctk.CTkLabel(ajustes, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
         self.info_menu.pack(fill="x")
-        self.info_gemini = ctk.CTkLabel(pie, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
+        self.info_gemini = ctk.CTkLabel(ajustes, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
         self.info_gemini.pack(fill="x")
-        cambiar = ctk.CTkLabel(pie, text="🔑 Cambiar clave de Gemini", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
+        cambiar = ctk.CTkLabel(ajustes, text="🔑 Cambiar clave de Gemini", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
                                text_color=LATERAL_ACENTO, anchor="w", cursor="hand2")
         cambiar.pack(fill="x")
         cambiar.bind("<Button-1>", lambda _e: self.cambiar_clave_gemini())
-        self.info_version = ctk.CTkLabel(pie, text=f"Versión {VERSION} · Buscar actualizaciones",
+        self.info_version = ctk.CTkLabel(ajustes, text=f"Versión {VERSION} · Buscar actualizaciones",
                                          font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
                                          text_color=LATERAL_SUAVE, anchor="w", cursor="hand2")
         self.info_version.pack(fill="x")
@@ -2151,7 +2166,7 @@ class App:
         if not getattr(self, "_revision_programada", False):
             self._revision_programada = True
             self.raiz.after(8000, self.revisar_actualizacion)
-        fila_fondo = ctk.CTkFrame(pie, fg_color="transparent")
+        fila_fondo = ctk.CTkFrame(ajustes, fg_color="transparent")
         fila_fondo.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(fila_fondo, text="Fondo", font=fuente(11), text_color=LATERAL_SUAVE).pack(side="left", padx=(0, 8))
         modo = os.environ.get("FONDO_VENTANA", "Translúcido")
@@ -2161,7 +2176,7 @@ class App:
             unselected_color=LATERAL_TARJETA, unselected_hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO)
         self.fondo_ventana.pack(side="left", fill="x", expand=True)
         self.fondo_ventana.set(modo if modo in FONDOS_VENTANA else "Translúcido")
-        self.fila_transparencia = ctk.CTkFrame(pie, fg_color="transparent")
+        self.fila_transparencia = ctk.CTkFrame(ajustes, fg_color="transparent")
         ctk.CTkLabel(self.fila_transparencia, text="Transparencia", font=fuente(11), text_color=LATERAL_SUAVE).pack(
             side="left", padx=(0, 8))
         self.valor_transparencia = ctk.CTkLabel(self.fila_transparencia, text="", width=34, font=fuente(11, "bold"),
@@ -2177,8 +2192,15 @@ class App:
             self.transparencia.set(12)
         self.valor_transparencia.configure(text=f"{int(self.transparencia.get())} %")
         self.fila_fondo = fila_fondo
-        ctk.CTkButton(pie, text="Desvincular WhatsApp", command=self.desvincular, height=26, font=fuente(11),
+        ctk.CTkButton(ajustes, text="Desvincular WhatsApp", command=self.desvincular, height=26, font=fuente(11),
                       fg_color="transparent", hover_color="#3A2222", text_color=legible("#FDA29B"), anchor="w").pack(fill="x", pady=(6, 0))
+        self.boton_ajustes = brillo_neon(ctk.CTkButton(
+            pie, text="⚙   Configuración", height=38, corner_radius=19, font=fuente(13), fg_color=BOTON,
+            hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, anchor="w", border_width=1, border_color=NEON_SUAVE,
+            command=self.alternar_ajustes))
+        self.boton_ajustes.pack(fill="x", side="bottom")
+        self._ajustes_abiertos = False
+
 
     def _crear_conversacion(self):
         # El chat es una tarjeta redondeada que flota sobre el fondo de vidrio de la ventana.

@@ -92,7 +92,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.9.5"
+VERSION = "1.9.6"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -453,6 +453,8 @@ MENU_INICIAL = {
     "volver_atras": "¡Claro que sí! Regresemos ↩️",
     "pregunta_control": "¿La cita de *{opcion}* es una consulta de primera vez o una revisión de control (seguimiento)? 🩺",
     "pista_volver": "↩️ _Si se equivocó de opción, escriba *0* para volver atrás._",
+    "audio_personal": "¡Gracias! Recibimos su nota de voz 🎧 En un momento una persona de nuestro equipo le responde 😊",
+    "audio_entendido": "Entendimos que necesita *{servicio}* ✅",
     "seguir_menu": "Recibimos su archivo 🙏 Para poder atenderle, por favor siga el paso a paso del menú "
                    "respondiendo con un *mensaje de texto* 😊",
     "datos_nuevo": "¡Bienvenidos! Será un gusto conocerles y atender a su mascota por primera vez 💚\n\n"
@@ -1084,6 +1086,44 @@ class Recepcion:
                 resultado.mensajes.append(self.texto("pista_volver"))
         return resultado
 
+    def desde_voz(self, clave: str, nombre: str, texto: str, tipo: str, servicio: str) -> Resultado | None:
+        """Nota de voz ya transcrita. Si pide un servicio del menú, se le abre directamente; si pide algo que no está
+        en el menú, se le avisa al personal (burbuja negra). None: se procesa como texto normal (p. ej. un dato)."""
+        if not self.menu.get("activo"):
+            return None
+        paso = self.paso_hoy(clave)
+        if paso not in (None, "servicio", "libre", "cierre"):
+            return None  # está respondiendo un dato del menú (cédula, nombre...): la transcripción es la respuesta
+        t = normalizar(texto)
+        if paso is None and any(normalizar(p) in t for p in self.menu["palabras_urgencia"] if p.strip()):
+            return None  # posible urgencia: el menú la pasa directo al personal
+        nombres = [s["nombre"] for s in self.menu["servicios"]]
+        if tipo == "servicio" and servicio not in nombres:
+            tipo = "otro"
+        if tipo not in ("servicio", "otro"):
+            return None  # saludo o dato suelto: el menú sigue como siempre
+        if paso == "cierre" and tipo == "otro" and len(t) <= 40:
+            return None  # p. ej. "no, gracias": es la respuesta a si finaliza
+        self.nombre_actual = primer_nombre(nombre)
+        hoy = datetime.now().date().isoformat()
+        antes: list = []
+        if paso is None:
+            antes.append(self.texto("saludo"))
+            if self.agenda_llena():
+                antes.append(self.texto("aviso_agenda_llena"))
+        if tipo == "servicio":
+            self.estado[clave] = {"fecha": hoy, "paso": "servicio", "datos": {}, "intentos": 0, "opciones": nombres}
+            resultado = self.procesar(clave, nombre, str(nombres.index(servicio) + 1))
+            resultado.mensajes[:0] = antes + [self.texto("audio_entendido", servicio=servicio)]
+            return resultado
+        self.estado[clave] = {"fecha": hoy, "paso": "libre", "datos": {}, "intentos": 0, "opciones": []}
+        self.guardar()
+        if paso != "libre":
+            antes.append(self.texto("audio_personal"))
+        return Resultado(mensajes=antes, atender=True,
+                         resumen=self.resumir({"Mensaje": texto}, "Nota de voz: pide algo que no está en el menú"),
+                         datos={"servicio": SERVICIO_VOZ, "Mensaje": texto})
+
     def repreguntar(self, e: dict, antes: list) -> Resultado:
         """Vuelve a hacer la pregunta del paso actual (tras "Volver atrás")."""
         paso = e["paso"]
@@ -1495,30 +1535,66 @@ class Redactor:
                 role="user",
                 parts=[types.Part(text=f"[Nota interna del personal, no es del cliente: {notas}]")],
             ))
-        respuesta = self.cliente.models.generate_content(
-            model=self.modelo,
-            contents=contenidos,
-            config=types.GenerateContentConfig(system_instruction=instrucciones() + momento_actual() + referencia),
-        )
+        config = types.GenerateContentConfig(system_instruction=instrucciones() + momento_actual() + referencia)
+        respuesta = con_reintentos(self, lambda modelo: self.cliente.models.generate_content(
+            model=modelo, contents=contenidos, config=config))
         texto = (respuesta.text or "").strip()
         if not texto:
             raise RuntimeError("Gemini no devolvió ninguna respuesta. Pulsa \"Regenerar\".")
         return texto
 
 
-def transcribir_audio(redactor: "Redactor", audio: bytes, tipo: str) -> str:
-    """Convierte una nota de voz en texto con Gemini. Los números se escriben con cifras para que el menú los lea."""
-    respuesta = redactor.cliente.models.generate_content(
-        model=redactor.modelo,
-        contents=[types.Part.from_bytes(data=audio, mime_type=tipo),
-                  "Transcribe exactamente lo que dice esta nota de voz de un cliente de una clínica veterinaria. "
-                  "Escribe los números con cifras (por ejemplo \"tres\" → 3, una cédula dictada → 1023456789). "
-                  "Devuelve solo el texto transcrito, sin comillas ni comentarios. "
-                  "Si no se entiende nada, responde exactamente: [inaudible]"],
-        config=types.GenerateContentConfig(temperature=0),
-    )
-    texto = (respuesta.text or "").strip()
-    return "" if not texto or texto == "[inaudible]" else texto
+MODELOS_RESPALDO = ("gemini-3.5-flash-lite", "gemini-3.5-flash")  # si el modelo principal está saturado (503)
+
+
+def con_reintentos(redactor: "Redactor", llamar):
+    """Gemini a veces responde "alta demanda" (503) o límite por minuto (429): se reintenta con espera y luego con
+    modelos de respaldo, en vez de fallar al primer intento."""
+    respaldos = [m for m in MODELOS_RESPALDO if m != redactor.modelo]
+    modelos = [redactor.modelo] * 3 + respaldos
+    for intento, modelo in enumerate(modelos):
+        try:
+            return llamar(modelo)
+        except errors.APIError as e:
+            ultimo = intento == len(modelos) - 1
+            if ultimo or (e.code not in (429, 500, 502, 503, 504) and not (e.code == 404 and modelo in respaldos)):
+                raise
+            logging.getLogger(__name__).info("Gemini no disponible (%s) con %s; reintento con %s", e.code, modelo,
+                                             modelos[intento + 1])
+            if intento < 3:
+                time.sleep((2, 4, 6)[intento])
+
+
+def entender_audio(redactor: "Redactor", audio: bytes, tipo: str, servicios: list[str]) -> dict:
+    """Transcribe la nota de voz y entiende qué pide: {"texto", "tipo" (saludo/servicio/dato/otro), "servicio"}.
+    Los números se escriben con cifras para que el menú los lea (opciones, cédulas)."""
+    lista = "\n".join(f"- {n}" for n in servicios)
+    instruccion = (
+        "Eres el asistente de una clínica veterinaria. Escucha esta nota de voz de un cliente y responde SOLO un JSON "
+        "con estas claves:\n"
+        "\"texto\": la transcripción exacta en español, con los números en cifras (\"tres\" → 3, una cédula dictada → "
+        "1023456789). Si no se entiende nada, \"\".\n"
+        "\"tipo\": \"saludo\" si solo saluda; \"servicio\" si pide uno de los servicios de la lista; \"dato\" si solo "
+        "dice un dato (un número, una opción, una cédula, un nombre, una fecha); \"otro\" si pide o pregunta algo que "
+        "no está en la lista.\n"
+        "\"servicio\": si tipo es \"servicio\", el nombre EXACTO del servicio de la lista que mejor corresponde; si no, \"\".\n\n"
+        f"Servicios de la clínica:\n{lista}")
+
+    def llamar(modelo):
+        return redactor.cliente.models.generate_content(
+            model=modelo, contents=[types.Part.from_bytes(data=audio, mime_type=tipo), instruccion],
+            config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json"))
+
+    crudo = (con_reintentos(redactor, llamar).text or "").strip()
+    try:
+        datos = json.loads(crudo[crudo.find("{"):crudo.rfind("}") + 1])
+    except ValueError:
+        datos = {"texto": crudo, "tipo": "otro", "servicio": ""}
+    texto = str(datos.get("texto") or "").strip()
+    servicio = str(datos.get("servicio") or "").strip()
+    return {"texto": "" if texto in ("[inaudible]", "inaudible") else texto,
+            "tipo": str(datos.get("tipo") or "otro").strip().lower(),
+            "servicio": servicio if servicio in servicios else ""}
 
 
 def momento_actual() -> str:
@@ -1567,6 +1643,7 @@ def desenvolver(m):
 
 
 # Mensajes sin texto (o con un pie de foto) que el menú no puede tomar como respuesta.
+SERVICIO_VOZ = "Mensaje de voz"  # burbuja negra: nota de voz que pide algo fuera del menú
 MULTIMEDIA = re.compile(r"^\[El cliente envió (una imagen|un sticker|un vídeo|una nota de voz)\](.*)$", re.S)
 
 
@@ -2674,7 +2751,7 @@ class App:
         self._cola_audio.setdefault(f"{jid.User}@{jid.Server}", []).append(hueco)
 
         def trabajar():
-            ruta, texto = "", ""
+            ruta, entendido = "", {"texto": "", "tipo": "", "servicio": ""}
             try:
                 m = desenvolver(msg.Message).audioMessage
                 audio = self.puente.cliente.download_any(msg.Message)
@@ -2682,10 +2759,12 @@ class App:
                 destino = AUDIOS / f"{re.sub(r'[^A-Za-z0-9]', '', msg.Info.ID) or int(time.time())}.ogg"
                 destino.write_bytes(audio)
                 ruta = str(destino)
-                texto = transcribir_audio(self.redactor, audio, (m.mimetype or "audio/ogg").split(";")[0].strip())
+                entendido = entender_audio(self.redactor, audio, (m.mimetype or "audio/ogg").split(";")[0].strip(),
+                                           [s["nombre"] for s in self.recepcion.menu["servicios"]
+                                            if s.get("flujo") != "humano"])  # "Otra consulta" → burbuja negra
             except Exception as e:  # noqa: BLE001 - sin transcripción el cliente igual queda atendido
                 logging.getLogger(__name__).warning("No se pudo transcribir una nota de voz: %s", e)
-            self.eventos.put(("audio_listo", (jid, hueco, (jid, nombre, texto, alterno, ruta, True))))
+            self.eventos.put(("audio_listo", (jid, hueco, (jid, nombre, entendido["texto"], alterno, ruta, entendido))))
 
         self._pool_audio.submit(trabajar)
 
@@ -2699,13 +2778,20 @@ class App:
         if not cola:
             self._cola_audio.pop(k, None)
 
-    def procesar_mensaje(self, jid, nombre, texto, alterno, audio="", es_voz=False):
+    def procesar_mensaje(self, jid, nombre, texto, alterno, audio="", voz=None):
         clave, chat = self.obtener_chat(jid, nombre, [alterno])
         chat.nombre = nombre
         hora = datetime.now().strftime("%H:%M")
-        if es_voz:
+        if voz is not None:
             vista = f"🎤 Nota de voz:\n«{texto}»" if texto else "🎤 Nota de voz (no se pudo transcribir; toque ▶ Escuchar)"
             self.agregar(chat, Mensaje("cliente", vista, hora, audio=audio))
+            chat.respondido_en = 0.0
+            if texto and not chat.manual:
+                # Se entiende lo que pide: se le abre ese servicio del menú, o se avisa al personal si no está en él.
+                resultado = self.recepcion.desde_voz(clave, nombre, texto, voz.get("tipo", ""), voz.get("servicio", ""))
+                if resultado is not None:
+                    self.aplicar_resultado(clave, chat, texto, resultado)
+                    return
             texto = texto or "[El cliente envió una nota de voz]"
         else:
             self.agregar(chat, Mensaje("cliente", texto, hora))
@@ -3967,6 +4053,7 @@ COLORES_SERVICIO = [
     ("certificado", "#475569", "📜"),
     ("historia", "#0891B2", "📋"),
     ("producto", "#65A30D", "🛍️"),
+    ("mensaje de voz", "#C9CED6", "🎤"),
 ]
 COLOR_OTRO = ("#667085", "💬")
 CLAVES_OCULTAS = ("aviso", "⚠", "servicio")  # datos internos que no van en la burbuja
@@ -3991,6 +4078,7 @@ class Burbuja(ctk.CTkToplevel):
     MARGEN = 22  # espacio del resplandor alrededor del panel
     FONDO = "#0A1222"  # interior del panel (los controles usan el mismo color para fundirse)
     CLAVE = "#010203"  # color que Windows vuelve transparente (esquinas fuera del panel)
+    CAJA, BOTON = "#101B31", "#0B1730"  # campos de fecha/hora y botón "Agendar"
     X_TEXTO = 238
 
     def __init__(self, app: "App", solicitud: dict, en_espera: int):
@@ -3999,6 +4087,8 @@ class Burbuja(ctk.CTkToplevel):
         self.clave, self.datos = solicitud["clave"], solicitud["datos"]
         self.servicio = "Urgencia" if solicitud["urgente"] else self.datos.get("servicio", "Solicitud")
         self.color, emoji = color_servicio(self.servicio, app.recepcion.menu)
+        if self.servicio == SERVICIO_VOZ:  # nota de voz fuera del menú: panel negro con brillo plateado
+            self.FONDO, self.CAJA, self.BOTON = "#000000", "#141414", "#1C1C1C"
         self.claro = mezclar(self.color, "#FFFFFF", 0.45)
         self.al_frente, self.movida = True, False
         self.overrideredirect(True)
@@ -4023,7 +4113,8 @@ class Burbuja(ctk.CTkToplevel):
         especialidad = self.datos.get("Especialidad") or self.datos.get("especialidad")
         titulo = especialidad.upper() if especialidad else self.servicio.upper()
         subtitulo = ("Cita con especialista" if especialidad else
-                     "Atender de inmediato" if solicitud["urgente"] else "Solicitud de servicio")
+                     "Atender de inmediato" if solicitud["urgente"] else
+                     "Pide algo que no está en el menú" if self.servicio == SERVICIO_VOZ else "Solicitud de servicio")
         filas = [(k, str(v)) for k, v in self.datos.items()
                  if not any(o in k.lower() for o in CLAVES_OCULTAS) and k != "Especialidad" and str(v).strip()
                  and not k.startswith("_")]
@@ -4101,7 +4192,7 @@ class Burbuja(ctk.CTkToplevel):
         texto(X, y, "📅  Fecha", 10, "#98A2B3", "bold")
         texto(X + 182, y, "🕒  Hora", 10, "#98A2B3", "bold")
         y += 14
-        estilo_caja = dict(height=42, corner_radius=14, font=fuente(13), fg_color="#101B31", bg_color=self.FONDO,
+        estilo_caja = dict(height=42, corner_radius=14, font=fuente(13), fg_color=self.CAJA, bg_color=self.FONDO,
                            border_color=mezclar(self.color, self.FONDO, 0.3), border_width=2, text_color="white",
                            placeholder_text_color="#667085")
         estilo_caja["bg_color"] = fondo_en(X + 2, y + 2)
@@ -4119,7 +4210,7 @@ class Burbuja(ctk.CTkToplevel):
 
         # Botón principal tipo "píldora" con borde luminoso; las acciones secundarias van bajo el emblema.
         ctk.CTkButton(self, text="Agendar y avisar   ›", width=W - M - 30 - X, height=50, corner_radius=25,
-                      font=fuente(15, "bold"), fg_color="#0B1730", hover_color=mezclar(self.color, "#0B1730", 0.35),
+                      font=fuente(15, "bold"), fg_color=self.BOTON, hover_color=mezclar(self.color, self.BOTON, 0.35),
                       border_width=2, border_color=self.claro, text_color="white", bg_color=fondo_en(X + 2, y + 2),
                       command=self.agendar).place(x=X, y=y)
         estilo_link = dict(height=34, corner_radius=17, font=fuente(12), fg_color=self.FONDO, bg_color=self.FONDO,
@@ -5102,6 +5193,8 @@ class EditorMenu(ctk.CTkToplevel):
         ("volver_atras", "Cuando el cliente elige \"0 · Volver atrás\"", 40),
         ("pregunta_control", "¿Primera vez o revisión de control? ({opcion} = especialidad elegida)", 50),
         ("pista_volver", "Recordatorio de cómo volver atrás (tras elegir un servicio sin lista)", 50),
+        ("audio_entendido", "Nota de voz: servicio que se entendió ({servicio})", 40),
+        ("audio_personal", "Nota de voz que pide algo fuera del menú: aviso de que lo atiende el personal", 50),
         ("seguir_menu", "Si envía una imagen, sticker o audio en medio del menú: pedir que siga el paso a paso", 50),
         ("datos_nuevo", "Si es nuevo: mensaje antes de pedir los datos", 70),
         ("horarios_disponibles", "Agenda: horarios libres ({servicio}, {duracion} = minutos, {dia})", 50),

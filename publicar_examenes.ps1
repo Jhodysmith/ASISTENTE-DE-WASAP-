@@ -7,9 +7,6 @@ $version = (Select-String -Path examenes_doctores.py -Pattern '^VERSION = "(.+)"
 if ((Select-String -Path instalador_examenes.iss -Pattern "#define Version `"$version`"") -eq $null) {
     throw "La versión de instalador_examenes.iss no coincide con VERSION = $version"
 }
-if ((Select-String -Path nube_examenes.py -Pattern '^URL_NUBE_CLINICA = "https://') -eq $null) {
-    throw "Falta la dirección de la base de datos (URL_NUBE_CLINICA en nube_examenes.py)"
-}
 
 Write-Host "[1/3] Armando Exámenes Vet $version..."
 $trabajo = "$env:LOCALAPPDATA\Temp\examenes_build"

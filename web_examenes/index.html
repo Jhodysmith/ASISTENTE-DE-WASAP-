@@ -70,6 +70,9 @@
   .permiso { background: var(--panel2); border: 1px solid var(--ambar); color: var(--texto); border-radius: 12px;
     padding: 10px 12px; font-size: 13px; margin-top: 10px; display: flex; gap: 10px; align-items: center; }
   .permiso button { background: var(--ambar); color: #1a1000; padding: 8px 12px; border-radius: 10px; font-weight: 700; }
+  .aviso { position: fixed; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); z-index: 20;
+    background: var(--panel2); border: 1px solid var(--acento); border-radius: 14px; padding: 12px 14px;
+    box-shadow: 0 8px 26px rgba(0,0,0,.55); font-size: 14px; }
   footer { font-size: 12px; color: var(--suave); text-align: center; padding: 10px; }
   footer a { color: var(--suave); }
 </style>
@@ -95,10 +98,6 @@
   <main>
     <button class="btn btn-acento" id="btn-cargar">＋ Cargar examen pendiente</button>
     <button class="btn btn-borde" id="btn-eco">🩻 Reporte de ecografía</button>
-    <div id="permiso" class="permiso oculto">
-      <span>Active las notificaciones para enterarse de los exámenes nuevos.</span>
-      <button id="btn-permiso">Activar</button>
-    </div>
     <div id="lista"></div>
   </main>
   <footer><span id="quien"></span> · <a href="#" id="btn-desconectar">Desconectar</a></footer>
@@ -138,7 +137,6 @@
 </section>
 <button id="pastilla" class="pastilla oculto"></button>
 
-<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

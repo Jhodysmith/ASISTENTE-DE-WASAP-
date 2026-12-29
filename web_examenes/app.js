@@ -1,10 +1,9 @@
-// Exámenes Vet para celular: misma sala de Firebase que el asistente principal y la app de PC.
+// Exámenes Vet para celular: la sirve el asistente principal en la red Wi-Fi de la clínica (mismo origen).
 "use strict";
 
 const TIPOS = ["Prequirúrgico", "Coprológico", "Ecografía", "Hemograma", "Química sanguínea", "Citología",
   "Patología", "Otro"];
 const ALFABETO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const CADA_MS = 15000;
 const REAPARECER_MS = 15 * 60 * 1000;
 const $ = (id) => document.getElementById(id);
 
@@ -15,14 +14,12 @@ const guardado = {
 };
 
 const params = new URLSearchParams(location.search);
-if (params.get("url")) guardado.poner("url", params.get("url"));  // (solo para pruebas)
-const URL_NUBE = (guardado.leer("url") || (window.CONFIG && window.CONFIG.url) || "").replace(/\/+$/, "");
 
 let codigo = guardado.leer("codigo");
 let nombre = guardado.leer("nombre");
 let examenes = {};
 try { examenes = JSON.parse(guardado.leer("examenes", "{}")); } catch { examenes = {}; }
-let version = null;
+let version = 0;
 let conocidos = null;
 let reducidaHasta = 0;
 
@@ -46,18 +43,23 @@ function limpiarCodigo(c) {
 }
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// ---------------------------------------------------------------- nube
-const sala = () => `${URL_NUBE}/c/${codigo.replace("-", "")}`;
-async function pedir(metodo, ruta, datos) {
-  const r = await fetch(`${sala()}/${ruta}.json`, {
-    method: metodo, headers: { "Content-Type": "application/json" },
-    body: datos === undefined ? undefined : JSON.stringify(datos),
-  });
-  if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "Acceso rechazado" : `Error ${r.status}`);
-  const t = await r.text();
-  return t ? JSON.parse(t) : null;
+// ---------------------------------------------------------------- red
+async function pedir(metodo, ruta, datos, espera = 10000) {
+  const control = new AbortController();
+  const reloj = setTimeout(() => control.abort(), espera);
+  try {
+    const r = await fetch(ruta, {
+      method: metodo, signal: control.signal, cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Codigo": codigo },
+      body: datos === undefined ? undefined : JSON.stringify(datos),
+    });
+    if (r.status === 403) throw new Error("El código no coincide con el del asistente.");
+    if (!r.ok) throw new Error(`Error ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(reloj);
+  }
 }
-const tocar = () => pedir("PUT", "version", Date.now());
 
 const porLeerHoy = () => Object.entries(examenes).filter(([, e]) => e.estado !== "leido" && (e.recordar || "") <= hoyISO())
   .sort((a, b) => (a[1].recordar || "").localeCompare(b[1].recordar || "") || (a[1].creado || 0) - (b[1].creado || 0));
@@ -66,20 +68,24 @@ const proximos = () => Object.entries(examenes).filter(([, e]) => e.estado !== "
 const leidos = () => Object.entries(examenes).filter(([, e]) => e.estado === "leido")
   .sort((a, b) => (b[1].leido_en || 0) - (a[1].leido_en || 0)).slice(0, 8);
 
-async function consultar(forzar = false) {
-  if (!codigo) return;
-  try {
-    const v = await pedir("GET", "version");
-    if (forzar || v !== version) {
-      const lista = (await pedir("GET", "examenes")) || {};
-      version = v;
-      recibir(lista);
+// Espera larga: el asistente responde apenas hay un cambio (o a los 25 s), y se vuelve a preguntar enseguida.
+let escuchando = false;
+async function escuchar() {
+  if (escuchando) return;
+  escuchando = true;
+  while (codigo) {
+    try {
+      const r = await pedir("GET", `/api/estado?desde=${version}`, undefined, 35000);
+      ponerEstado("● Conectado al asistente · código " + codigo, "var(--verde)");
+      if (r.version !== version) { version = r.version; recibir(r.examenes || {}); }
+    } catch (e) {
+      ponerEstado("● " + (e.message.includes("código") ? e.message : "Sin conexión con el asistente — ¿mismo Wi-Fi?"), "var(--ambar)");
+      await new Promise((ok) => setTimeout(ok, 5000));
     }
-    ponerEstado("● Conectado · código " + codigo, "var(--verde)");
-  } catch (e) {
-    ponerEstado("● Sin conexión — se reintenta sola", "var(--ambar)");
   }
+  escuchando = false;
 }
+const consultar = () => { version = 0; escuchar(); };
 
 function recibir(lista) {
   const nuevos = conocidos === null ? [] : Object.keys(lista).filter((k) => !conocidos.has(k));
@@ -95,26 +101,25 @@ function recibir(lista) {
   pintar();
 }
 
-// ---------------------------------------------------------------- notificaciones
+// ---------------------------------------------------------------- avisos en pantalla (sin internet no hay notificaciones del sistema)
 let avisadosHoy = guardado.leer("avisados_" + hoyISO());
-async function notificar(titulo, cuerpo) {
-  if (!("Notification" in window) || Notification.permission !== "granted") return;
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg) reg.showNotification(titulo, { body: cuerpo, icon: "icono-192.png", badge: "icono-192.png", tag: titulo + cuerpo });
-    else new Notification(titulo, { body: cuerpo, icon: "icono-192.png" });
-  } catch { /* sin notificaciones: la alerta en pantalla sigue funcionando */ }
+function notificar(titulo, cuerpo) {
+  const caja = document.createElement("div");
+  caja.className = "aviso";
+  caja.innerHTML = `<b>${esc(titulo)}</b><br>${esc(cuerpo).replace(/\n/g, "<br>")}`;
+  caja.onclick = () => caja.remove();
+  document.body.appendChild(caja);
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  setTimeout(() => caja.remove(), 9000);
 }
-function revisarPermiso() {
-  const mostrar = "Notification" in window && Notification.permission === "default";
-  $("permiso").classList.toggle("oculto", !mostrar);
-}
+function revisarPermiso() {}
 
 // ---------------------------------------------------------------- interfaz
 function ponerEstado(texto, color) { const el = $("estado"); el.textContent = texto; el.style.color = color; }
 
 function tarjeta(k, e, detalle, conBoton) {
   const largo = diasParaRecordar(e.examen) === 10 ? " largo" : "";
+  if (e.origen === "whatsapp" && !detalle.startsWith("✔")) detalle = "📱 Pedido por el cliente por WhatsApp" + (detalle.match(/ · ⚠.*/) || [""])[0];
   const lineas = [];
   if (e.propietario) lineas.push("Propietario: " + esc(e.propietario));
   lineas.push(detalle);
@@ -166,8 +171,7 @@ async function marcarLeido(k) {
   examenes[k] = { ...examenes[k], estado: "leido", leido_por: nombre };
   pintar();
   try {
-    await pedir("PATCH", `examenes/${k}`, { estado: "leido", leido_por: nombre, leido_en: Date.now() });
-    await tocar();
+    await pedir("POST", "/api/leido", { id: k, autor: nombre });
   } catch (e) {
     alert("No se pudo marcar como leído: " + e.message);
   }
@@ -196,12 +200,10 @@ async function guardarFormulario() {
   const boton = $("f-guardar");
   boton.disabled = true; boton.textContent = "Guardando…";
   try {
-    await pedir("POST", "examenes", {
+    await pedir("POST", "/api/examenes", {
       paciente, examen, propietario: $("f-propietario").value.trim(), nota: $("f-nota").value.trim(),
-      fecha_muestra: fecha, recordar: sumarDias(fecha, diasParaRecordar(examen)), estado: "pendiente",
-      creado_por: nombre, creado: Date.now(),
+      fecha_muestra: fecha, autor: nombre,
     });
-    await tocar();
     $("hoja").classList.add("oculto");
     consultar(true);
   } catch (e) {
@@ -215,23 +217,18 @@ async function guardarFormulario() {
 async function conectar() {
   const c = limpiarCodigo($("codigo").value), n = $("nombre").value.trim();
   const error = $("error-conectar");
-  if (!URL_NUBE) { error.textContent = "La conexión aún no está configurada."; return; }
   if (!c) { error.textContent = "El código debe tener 8 letras y números, como aparece en el asistente."; return; }
   if (!n) { error.textContent = "Escriba su nombre."; return; }
   $("btn-conectar").disabled = true; error.textContent = "";
   try {
     codigo = c;
-    const v = await pedir("GET", "version");
-    if (v === null) throw new Error("No encontramos ese código. Revíselo en el asistente principal.");
+    await pedir("GET", "/api/hola", undefined, 5000);
     nombre = n;
     guardado.poner("codigo", c); guardado.poner("nombre", n);
-    if ("Notification" in window && Notification.permission === "default") {
-      try { await Notification.requestPermission(); } catch { /* el usuario puede activarlas después */ }
-    }
     iniciar();
   } catch (e) {
     codigo = "";
-    error.textContent = e.message.startsWith("No encontramos") ? e.message : "Sin conexión a internet.";
+    error.textContent = e.message.includes("código") ? "Ese código no coincide con el del asistente." : "No se encuentra el asistente: ¿está en el mismo Wi-Fi?";
   } finally {
     $("btn-conectar").disabled = false;
   }
@@ -269,16 +266,13 @@ $("f-cancelar").onclick = () => $("hoja").classList.add("oculto");
 $("f-guardar").onclick = guardarFormulario;
 $("f-examen").addEventListener("input", avisoRecordar);
 $("btn-desconectar").onclick = desconectar;
-$("btn-permiso").onclick = async () => { try { await Notification.requestPermission(); } catch { } revisarPermiso(); };
 $("btn-reducir").onclick = () => { reducidaHasta = Date.now() + REAPARECER_MS; pintar(); };
 $("pastilla").onclick = () => { reducidaHasta = 0; pintar(); };
-document.addEventListener("visibilitychange", () => { if (!document.hidden) consultar(true); });
-setInterval(() => { if (!document.hidden) consultar(); }, CADA_MS);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) consultar(); });
 setInterval(() => { if (reducidaHasta && Date.now() >= reducidaHasta) { reducidaHasta = 0; pintar(); } }, 30000);
 let diaActual = hoyISO();
 setInterval(() => { if (hoyISO() !== diaActual) { diaActual = hoyISO(); pintar(); } }, 60000);
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 const codigoEnlace = limpiarCodigo(params.get("codigo") || "");
 if (codigoEnlace && codigoEnlace !== codigo) {  // llegó por el código QR del asistente

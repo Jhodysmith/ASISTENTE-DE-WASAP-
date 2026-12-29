@@ -1,6 +1,6 @@
 """Exámenes Vet: app pequeña para los doctores.
 
-Se conecta al asistente principal con un código. Muestra los exámenes por leer en una ventana emergente que no se
+Se conecta al asistente principal por la red Wi-Fi de la clínica con un código (sin internet ni base de datos). Muestra los exámenes por leer en una ventana emergente que no se
 quita hasta que todos estén leídos, avisa cuando registran un examen nuevo y permite cargar exámenes pendientes y
 reportes de ecografía. No tiene la interfaz del asistente: solo un panel compacto y la ventana emergente.
 """
@@ -20,7 +20,7 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
-import nube_examenes as nx
+import red_examenes as nx
 
 VERSION = "1.0.0"
 NOMBRE_APP = "Exámenes Vet"
@@ -110,6 +110,9 @@ class Conectar(ctk.CTkFrame):
                      text_color=SUAVE).pack(anchor="w", padx=40)
         self.nombre = ctk.CTkEntry(self, placeholder_text="Ej. Dra. Ana Gómez", font=fuente(14), **caja)
         self.nombre.pack(fill="x", padx=40, pady=(4, 8))
+        self.etiqueta_direccion = ctk.CTkLabel(self, text="Dirección del PC del asistente (solo si no lo encuentra solo)",
+                                               font=fuente(12, "bold"), text_color=SUAVE)
+        self.direccion = ctk.CTkEntry(self, placeholder_text="Ej. 192.168.1.20:47820", font=fuente(14), **caja)
         self.error = ctk.CTkLabel(self, text="", font=fuente(12), text_color=ROJO, wraplength=320)
         self.error.pack(pady=4)
         self.boton = ctk.CTkButton(self, text="Conectar", height=46, corner_radius=23, font=fuente(15, "bold"),
@@ -127,22 +130,31 @@ class Conectar(ctk.CTkFrame):
         if not nombre:
             self.error.configure(text="Escriba su nombre.")
             return
-        self.boton.configure(state="disabled", text="Conectando…")
+        self.boton.configure(state="disabled", text="Buscando el asistente en la red…")
         self.error.configure(text="")
+        escrita = nx.normalizar_direccion(self.direccion.get()) if self.direccion.winfo_ismapped() else ""
 
         def probar():
-            try:
-                ok = nx.Nube(codigo).existe()
-                error = "" if ok else "No encontramos ese código. Revíselo en el asistente principal."
-            except nx.ErrorNube as e:
-                error = str(e)
-            self.app.eventos.put(("conectado", (codigo, nombre, error)))
+            direccion = escrita or nx.descubrir(codigo)
+            error = ""
+            if not direccion:
+                error = ("No encontramos el asistente con ese código en esta red Wi-Fi. Revise que el PC del asistente "
+                         "esté encendido, con el asistente abierto y en el mismo Wi-Fi.")
+            else:
+                try:
+                    nx.Cliente(direccion, codigo).hola()
+                except nx.ErrorRed as e:
+                    error = str(e)
+            self.app.eventos.put(("conectado", (codigo, nombre, direccion, error)))
 
         threading.Thread(target=probar, daemon=True).start()
 
     def resultado(self, error: str):
         self.boton.configure(state="normal", text="Conectar")
         self.error.configure(text=error)
+        if error and not self.direccion.winfo_ismapped():  # por si la red no deja buscarlo: se puede escribir
+            self.etiqueta_direccion.pack(anchor="w", padx=40, before=self.error)
+            self.direccion.pack(fill="x", padx=40, pady=(4, 4), before=self.error)
 
 
 # ---------------------------------------------------------------- Formulario
@@ -214,9 +226,9 @@ class Formulario(ctk.CTkToplevel):
 
         def subir():
             try:
-                self.app.nube.agregar(*datos)
+                self.app.vigia.cliente().agregar(*datos)
                 self.app.eventos.put(("guardado", (self, "")))
-            except nx.ErrorNube as e:
+            except nx.ErrorRed as e:
                 self.app.eventos.put(("guardado", (self, str(e))))
 
         threading.Thread(target=subir, daemon=True).start()
@@ -246,6 +258,8 @@ def fila_examen(padre, e: dict, boton=None, detalle: str = "") -> ctk.CTkFrame:
     lineas = []
     if e.get("propietario"):
         lineas.append(f"Propietario: {e['propietario']}")
+    if e.get("origen") == "whatsapp" and not detalle:
+        detalle = "📱 Pedido por el cliente por WhatsApp"
     lineas.append(detalle or f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró {e.get('creado_por', '')}")
     if e.get("nota"):
         lineas.append(f"Nota: {e['nota']}")
@@ -295,11 +309,12 @@ class Alerta(ctk.CTkToplevel):
         for k, e in pendientes:
             dias = (date.today() - date.fromisoformat(e.get("recordar", date.today().isoformat()))).days
             atraso = f" · ⚠ desde hace {dias} día{'s' if dias != 1 else ''}" if dias > 0 else ""
+            origen = ("📱 Pedido por el cliente por WhatsApp" if e.get("origen") == "whatsapp" else
+                      f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró {e.get('creado_por', '')}")
             fila_examen(self.lista, e, lambda t, k=k: ctk.CTkButton(
                 t, text="✔  Leído", width=96, height=38, corner_radius=19, font=fuente(13, "bold"), fg_color=VERDE,
                 hover_color="#0E9F74", text_color="white", command=lambda: self.app.marcar_leido(k)),
-                detalle=f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró "
-                        f"{e.get('creado_por', '')}{atraso}")
+                detalle=origen + atraso)
         if self.pastilla:
             self.pastilla.texto.configure(text=f"🔔  {n} por leer")
 
@@ -379,7 +394,6 @@ class App:
         self.config = leer_json(CONFIG, {})
         self.examenes: dict[str, dict] = leer_json(CACHE, {})
         self.conocidos: set[str] | None = None  # ids ya vistos: los nuevos se avisan
-        self.nube: nx.Nube | None = None
         self.vigia: nx.Vigia | None = None
         self.alerta: Alerta | None = None
         self.vista = None
@@ -412,15 +426,11 @@ class App:
         vista.pack(fill="both", expand=True)
 
     def iniciar(self):
-        try:
-            self.nube = nx.Nube(self.config["codigo"])
-        except nx.ErrorNube as e:
-            messagebox.showerror(NOMBRE_APP, str(e))
-            self.mostrar(Conectar(self))
-            return
         self.mostrar(Panel(self))
-        self.vigia = nx.Vigia(self.nube, lambda lista: self.eventos.put(("lista", lista)),
-                              lambda error: self.eventos.put(("error", error)))
+        self.vigia = nx.Vigia(self.config["codigo"], self.config.get("direccion", ""),
+                              lambda lista: self.eventos.put(("lista", lista)),
+                              lambda ok, error: self.eventos.put(("conexion", (ok, error))),
+                              lambda direccion: self.eventos.put(("direccion", direccion)))
         self.revisar_alerta()
 
     def desconectar(self):
@@ -428,7 +438,7 @@ class App:
             return
         if self.vigia:
             self.vigia.detener()
-        self.vigia, self.nube, self.conocidos = None, None, None
+        self.vigia, self.conocidos = None, None
         self.config = {}
         escribir_json(CONFIG, {})
         if self.alerta:
@@ -447,12 +457,12 @@ class App:
         self.raiz.after(250, self.atender)
 
     def _ev_conectado(self, datos):
-        codigo, nombre, error = datos
+        codigo, nombre, direccion, error = datos
         if error:
             if isinstance(self.vista, Conectar):
                 self.vista.resultado(error)
             return
-        self.config = {"codigo": codigo, "nombre": nombre}
+        self.config = {"codigo": codigo, "nombre": nombre, "direccion": direccion}
         escribir_json(CONFIG, self.config)
         self.iniciar()
 
@@ -463,13 +473,17 @@ class App:
         self.conocidos = set(lista)
         self.examenes = lista
         escribir_json(CACHE, lista)
-        self.estado_texto = ("Conectado", VERDE)
+        self.estado_texto = ("Conectado al asistente", VERDE)
         for k in nuevos:
             e = lista[k]
             if e.get("creado_por") != self.autor and e.get("estado") != "leido":
-                Aviso(self.raiz, "🧪 Nuevo examen pendiente",
-                      f"{e.get('paciente', '')} — {e.get('examen', '')}\nSe recordará "
-                      f"{nx.fecha_corta(e.get('recordar', ''))} · registró {e.get('creado_por', '')}")
+                if e.get("origen") == "whatsapp":
+                    Aviso(self.raiz, "📱 Lectura pedida por WhatsApp",
+                          f"{e.get('paciente', '')} — propietario {e.get('propietario', '')}\n{e.get('nota', '')}", ROJO)
+                else:
+                    Aviso(self.raiz, "🧪 Nuevo examen pendiente",
+                          f"{e.get('paciente', '')} — {e.get('examen', '')}\nSe recordará "
+                          f"{nx.fecha_corta(e.get('recordar', ''))} · registró {e.get('creado_por', '')}")
         for k in leidos_ahora:
             e = lista[k]
             if e.get("leido_por") != self.autor:
@@ -477,10 +491,18 @@ class App:
                                                     f"por {e.get('leido_por', '')}", VERDE, 6)
         self.refrescar()
 
-    def _ev_error(self, error: str):
-        self.estado_texto = (error, AMBAR)
-        if isinstance(self.vista, Panel):
-            self.vista.pintar_estado()
+    def _ev_conexion(self, datos):
+        ok, error = datos
+        nuevo = ("Conectado al asistente", VERDE) if ok else (error, AMBAR)
+        if nuevo != self.estado_texto:
+            self.estado_texto = nuevo
+            if isinstance(self.vista, Panel):
+                self.vista.pintar_estado()
+
+    def _ev_direccion(self, direccion: str):
+        """El PC del asistente cambió de dirección en el Wi-Fi: se recuerda la nueva."""
+        self.config["direccion"] = direccion
+        escribir_json(CONFIG, self.config)
 
     def _ev_guardado(self, datos):
         formulario, error = datos
@@ -498,16 +520,16 @@ class App:
 
     # ---- acciones
     def marcar_leido(self, k: str):
-        if k not in self.examenes or self.nube is None:
+        if k not in self.examenes or self.vigia is None:
             return
         self.examenes[k] = {**self.examenes[k], "estado": "leido", "leido_por": self.autor}  # se ve de inmediato
         self.refrescar()
 
         def subir():
             try:
-                self.nube.marcar_leido(k, self.autor)
+                self.vigia.cliente().marcar_leido(k, self.autor)
                 self.eventos.put(("leido", (k, "")))
-            except nx.ErrorNube as e:
+            except nx.ErrorRed as e:
                 self.eventos.put(("leido", (k, str(e))))
 
         threading.Thread(target=subir, daemon=True).start()
@@ -518,7 +540,7 @@ class App:
         self.revisar_alerta()
 
     def revisar_alerta(self):
-        if self.nube is None:
+        if self.vigia is None:
             return
         if self.por_leer:
             if self.alerta is None or not self.alerta.winfo_exists():

@@ -9,6 +9,7 @@ for paquete in ("neonize", "customtkinter", "magic", "pywinstyles", "google.gena
     datos += d
     binarios += b
     ocultos += h
+datos += [("web_examenes", "web_examenes")]  # versión para celular de los exámenes (se abre en el Wi-Fi)
 
 a = Analysis(
     ["asistente_whatsapp.py"],

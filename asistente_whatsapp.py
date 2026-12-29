@@ -38,6 +38,7 @@ from datetime import datetime
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+import nube_examenes as nx
 import qrcode
 from PIL import Image, ImageTk
 import tkinter.font as tkfont
@@ -111,8 +112,9 @@ def buscar_actualizacion() -> tuple[str, str] | None:
     with urllib.request.urlopen(pedido, timeout=20) as respuesta:
         datos = json.load(respuesta)
     version = datos.get("tag_name", "")
-    instalador = next((a["browser_download_url"] for a in datos.get("assets", [])
-                       if a.get("name", "").lower().endswith(".exe")), None)
+    exes = [a for a in datos.get("assets", []) if a.get("name", "").lower().endswith(".exe")]
+    propio = [a for a in exes if a["name"].lower().startswith("instalar_asistentevet")]  # no el de los doctores
+    instalador = next((a["browser_download_url"] for a in propio or exes), None)
     if instalador and version_tupla(version) > version_tupla(VERSION):
         return version, instalador
     return None
@@ -2126,6 +2128,9 @@ class App:
         self.agenda.al_cambiar = lambda: self.raiz.after_idle(self.barra_agenda.redibujar)
         self.cambiar_fondo_ventana(self.fondo_ventana.get())
         self.notificaciones = Notificaciones(raiz)
+        self.examenes_nube: dict[str, dict] = {}
+        self.vigia_examenes: nx.Vigia | None = None
+        self.vigilar_examenes()
         self._entrada_suave()
         for clave in [c for c in self.recepcion.estado if c not in self.chats]:
             self.recepcion.cerrar(clave)
@@ -2315,6 +2320,12 @@ class App:
         if not hasattr(self, "burbuja_actual"):
             self.burbuja_actual: Burbuja | None = None  # se muestra una sola solicitud a la vez
             self.solicitudes_espera: list[dict] = []  # las demás, en orden de llegada
+        self.boton_examenes = ctk.CTkButton(pie, text="🧪  Exámenes pendientes", height=40, corner_radius=12,
+                                            font=fuente(13, "bold"), fg_color="#0E7490", hover_color="#155E75",
+                                            text_color="white", command=self.abrir_examenes)
+        if nx.url_nube() and os.environ.get("DOCTORES_CODIGO"):
+            self.boton_examenes.pack(fill="x", pady=(0, 10))
+            self.pintar_boton_examenes()
         self.auto_general.pack(fill="x", pady=(0, 8))
         self.interruptor_agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
@@ -2332,7 +2343,8 @@ class App:
                           hover_color=BOTON_HOVER, text_color=BOTON_TEXTO, anchor="w", border_width=1,
                           border_color=NEON_SUAVE)
         brillo_neon(ctk.CTkButton(ajustes, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav)).pack(fill="x", pady=(0, 6))
-        brillo_neon(ctk.CTkButton(ajustes, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 10))
+        brillo_neon(ctk.CTkButton(ajustes, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 6))
+        brillo_neon(ctk.CTkButton(ajustes, text="🩺   Conectar doctores", command=self.conectar_doctores, **estilo_nav)).pack(fill="x", pady=(0, 10))
         self.info_menu = ctk.CTkLabel(ajustes, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
         self.info_menu.pack(fill="x")
         self.info_gemini = ctk.CTkLabel(ajustes, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
@@ -3135,6 +3147,77 @@ class App:
                 self.boton_solicitudes.pack(fill="x", pady=(0, 10), before=self.auto_general)
         else:
             self.boton_solicitudes.pack_forget()
+
+    # ---------------------------------------------------------------- Exámenes (app de los doctores)
+    def nube_doctores(self) -> nx.Nube | None:
+        try:
+            return nx.Nube(os.environ.get("DOCTORES_CODIGO", ""))
+        except nx.ErrorNube:
+            return None
+
+    def vigilar_examenes(self):
+        """Con los doctores conectados, se sigue la lista de exámenes para el contador y los avisos de "leído"."""
+        if self.vigia_examenes:
+            self.vigia_examenes.detener()
+            self.vigia_examenes = None
+        nube = self.nube_doctores()
+        if nube:
+            self._examenes_vistos: dict[str, str] | None = None
+            self.vigia_examenes = nx.Vigia(nube, lambda lista: self.eventos.put(("examenes", lista)), cada=20)
+            threading.Thread(target=lambda: self._sin_error(nube.limpiar_leidos), daemon=True).start()
+
+    @staticmethod
+    def _sin_error(funcion):
+        try:
+            funcion()
+        except Exception:  # noqa: BLE001 - tarea de limpieza: se intenta otra vez al próximo inicio
+            pass
+
+    def _ev_llamar(self, funcion):
+        """Tarea de la interfaz pedida desde un hilo (Tk solo se puede tocar desde el hilo principal)."""
+        funcion()
+
+    def _ev_examenes(self, lista: dict):
+        antes = getattr(self, "_examenes_vistos", None)
+        if antes is not None:
+            for k, e in lista.items():
+                if e.get("estado") == "leido" and antes.get(k) not in (None, "leido"):
+                    self.notificaciones.mostrar("Examen leído", f"{e.get('leido_por', '')} leyó: "
+                                                f"{e.get('paciente', '')} — {e.get('examen', '')}", "info",
+                                                al_ver=self.abrir_examenes, segundos=8)
+        self._examenes_vistos = {k: e.get("estado", "") for k, e in lista.items()}
+        self.examenes_nube = lista
+        self.pintar_boton_examenes()
+        ventana = getattr(self, "ventana_examenes", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.pintar()
+
+    def pintar_boton_examenes(self):
+        boton = getattr(self, "boton_examenes", None)
+        if boton is None or not boton.winfo_exists():
+            return
+        hoy, despues = len(nx.por_leer_hoy(self.examenes_nube)), len(nx.proximos(self.examenes_nube))
+        partes = ([f"{hoy} por leer hoy"] if hoy else []) + ([f"{despues} en camino"] if despues else [])
+        boton.configure(text="🧪  Exámenes" + (f" · {' · '.join(partes)}" if partes else " pendientes"),
+                        fg_color="#B42318" if hoy else "#0E7490", hover_color="#912018" if hoy else "#155E75")
+
+    def abrir_examenes(self):
+        ventana = getattr(self, "ventana_examenes", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.deiconify()
+            ventana.lift()
+            return
+        if self.nube_doctores() is None:
+            self.conectar_doctores()
+            return
+        self.ventana_examenes = DialogoExamenes(self)
+
+    def conectar_doctores(self):
+        ventana = getattr(self, "ventana_doctores", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.lift()
+            return
+        self.ventana_doctores = DialogoDoctores(self)
 
     def traer_solicitudes(self):
         if self.burbuja_actual is not None and self.burbuja_actual.winfo_exists():
@@ -4401,6 +4484,250 @@ def dibujar_emblema(tam: int, color: str) -> Image.Image:
     except (OSError, ValueError):
         pass
     return base.resize((tam, tam), Image.LANCZOS)
+
+
+class DialogoDoctores(ctk.CTkToplevel):
+    """Código para conectar la app de los doctores (PC) y el celular (código QR)."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.raiz, fg_color=PANEL)
+        self.app = app
+        self.title("Conectar doctores")
+        self.resizable(False, False)
+        self.transient(app.raiz)
+        ctk.CTkLabel(self, text="🩺  Conectar doctores", font=fuente(20, "bold"), text_color=TEXTO).pack(
+            anchor="w", padx=26, pady=(22, 2))
+        self.cuerpo = ctk.CTkFrame(self, fg_color="transparent")
+        self.cuerpo.pack(fill="both", expand=True, padx=26, pady=(4, 22))
+        if not nx.url_nube():
+            ctk.CTkLabel(self.cuerpo, text="La conexión con los doctores aún no está configurada en esta versión.\n"
+                                           "Cuando se configure la base de datos de la clínica, aquí aparecerá el código.",
+                         font=fuente(13), text_color=TEXTO_SUAVE, justify="left", wraplength=420).pack(anchor="w")
+            return
+        if os.environ.get("DOCTORES_CODIGO"):
+            self.mostrar(os.environ["DOCTORES_CODIGO"])
+        else:
+            self.crear()
+
+    def crear(self, reemplazar: bool = False):
+        if reemplazar and not messagebox.askyesno(
+                "Conectar doctores", "Con un código nuevo, los doctores conectados dejarán de recibir los exámenes "
+                "hasta que escriban el código nuevo, y la lista empieza vacía. ¿Continuar?", parent=self):
+            return
+        for w in self.cuerpo.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self.cuerpo, text="Creando el código…", font=fuente(13), text_color=TEXTO_SUAVE).pack(anchor="w")
+        codigo = nx.nuevo_codigo()
+
+        def trabajar():
+            try:
+                nx.Nube(codigo).crear_sala(NOMBRE_NEGOCIO)
+                error = ""
+            except nx.ErrorNube as e:
+                error = str(e)
+            self.app.eventos.put(("llamar", lambda: self._creado(codigo, error)))
+
+        threading.Thread(target=trabajar, daemon=True).start()
+
+    def _creado(self, codigo: str, error: str):
+        if not self.winfo_exists():
+            return
+        if error:
+            for w in self.cuerpo.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(self.cuerpo, text=f"No se pudo crear el código: {error}", font=fuente(13),
+                         text_color=legible("#F97066"), wraplength=420, justify="left").pack(anchor="w")
+            ctk.CTkButton(self.cuerpo, text="Intentar de nuevo", command=self.crear).pack(anchor="w", pady=10)
+            return
+        guardar_en_env("DOCTORES_CODIGO", codigo)
+        self.app.vigilar_examenes()
+        self.app.reconstruir_interfaz()  # aparece el botón "Exámenes pendientes"
+        self.mostrar(codigo)
+
+    def mostrar(self, codigo: str):
+        for w in self.cuerpo.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self.cuerpo, text="Código de conexión", font=fuente(12, "bold"), text_color=TEXTO_SUAVE).pack(anchor="w")
+        fila = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
+        fila.pack(fill="x", pady=(2, 12))
+        ctk.CTkLabel(fila, text=codigo, font=ctk.CTkFont(family="Consolas", size=34, weight="bold"),
+                     text_color=ACENTO).pack(side="left")
+        ctk.CTkButton(fila, text="📋 Copiar", width=90, height=32, corner_radius=16, fg_color=RELLENO,
+                      hover_color=RELLENO_HOVER, command=lambda: self.app.copiar(codigo)).pack(side="left", padx=14)
+        columnas = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
+        columnas.pack(fill="x")
+        izquierda = ctk.CTkFrame(columnas, fg_color="transparent")
+        izquierda.pack(side="left", fill="both", expand=True, padx=(0, 16))
+        ctk.CTkLabel(izquierda, text="💻  En el PC del doctor", font=fuente(14, "bold"), text_color=TEXTO).pack(anchor="w")
+        ctk.CTkLabel(izquierda, text="1. Instale \"Instalar_ExamenesVet\".\n2. Escriba este código y su nombre.\n"
+                                     "3. Listo: la ventana de exámenes aparece sola.", font=fuente(12),
+                     text_color=TEXTO_SUAVE, justify="left").pack(anchor="w", pady=(2, 12))
+        ctk.CTkLabel(izquierda, text="📱  En el celular", font=fuente(14, "bold"), text_color=TEXTO).pack(anchor="w")
+        ctk.CTkLabel(izquierda, text="Escanee el código QR con la cámara y\ntoque \"Instalar\" / \"Agregar a inicio\".",
+                     font=fuente(12), text_color=TEXTO_SUAVE, justify="left").pack(anchor="w", pady=(2, 0))
+        enlace = f"{nx.URL_PWA}?codigo={codigo}"
+        matriz = qrcode.QRCode(border=2, box_size=5, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        matriz.add_data(enlace)
+        imagen = matriz.make_image(fill_color="black", back_color="white").get_image().convert("RGB")
+        self._qr = ctk.CTkImage(light_image=imagen, size=(170, 170))
+        ctk.CTkLabel(columnas, image=self._qr, text="").pack(side="right")
+        pie = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
+        pie.pack(fill="x", pady=(16, 0))
+        ctk.CTkButton(pie, text="🧪  Ver exámenes", height=36, corner_radius=18, fg_color=RELLENO,
+                      hover_color=RELLENO_HOVER, command=self.app.abrir_examenes).pack(side="left")
+        cambiar = ctk.CTkLabel(pie, text="Generar código nuevo", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
+                               text_color=TEXTO_SUAVE, cursor="hand2")
+        cambiar.pack(side="right")
+        cambiar.bind("<Button-1>", lambda _e: self.crear(reemplazar=True))
+
+
+class DialogoExamenes(ctk.CTkToplevel):
+    """Exámenes pendientes compartidos con los doctores: registrar uno nuevo y ver en qué va cada uno."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.raiz, fg_color=PANEL)
+        self.app = app
+        self.title("Exámenes pendientes")
+        self.geometry("900x600")
+        self.minsize(780, 480)
+        izquierda = ctk.CTkFrame(self, fg_color=PANEL_2, corner_radius=16, width=330)
+        izquierda.pack(side="left", fill="y", padx=(16, 8), pady=16)
+        izquierda.pack_propagate(False)
+        ctk.CTkLabel(izquierda, text="＋  Registrar examen", font=fuente(16, "bold"), text_color=TEXTO).pack(
+            anchor="w", padx=18, pady=(16, 2))
+        ctk.CTkLabel(izquierda, text="Les llega a los doctores y se les recuerda el día de leerlo.", font=fuente(11),
+                     text_color=TEXTO_SUAVE, wraplength=290, justify="left").pack(anchor="w", padx=18)
+        caja = dict(height=36, corner_radius=10, fg_color=PANEL, border_color=NEON_SUAVE, text_color=TEXTO,
+                    font=fuente(13))
+        self.campos: dict[str, ctk.CTkEntry] = {}
+        for clave, etiqueta, ayuda in (("paciente", "Paciente (mascota) *", "Ej. Luna"),
+                                       ("propietario", "Propietario", "Opcional")):
+            ctk.CTkLabel(izquierda, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+                anchor="w", padx=18, pady=(10, 1))
+            self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
+            self.campos[clave].pack(fill="x", padx=18)
+        ctk.CTkLabel(izquierda, text="Examen *", font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+            anchor="w", padx=18, pady=(10, 1))
+        self.examen = ctk.CTkComboBox(izquierda, values=nx.TIPOS_EXAMEN, height=36, corner_radius=10, fg_color=PANEL,
+                                      border_color=NEON_SUAVE, button_color=NEON_SUAVE, text_color=TEXTO,
+                                      font=fuente(13), command=lambda _v: self.aviso_recordar())
+        self.examen.set("")
+        self.examen.pack(fill="x", padx=18)
+        self.examen.bind("<KeyRelease>", lambda _e: self.aviso_recordar())
+        for clave, etiqueta, ayuda in (("fecha", "Fecha de la muestra", "dd/mm/aaaa"), ("nota", "Nota", "Opcional")):
+            ctk.CTkLabel(izquierda, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+                anchor="w", padx=18, pady=(10, 1))
+            self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
+            self.campos[clave].pack(fill="x", padx=18)
+        self.campos["fecha"].insert(0, datetime.now().strftime("%d/%m/%Y"))
+        self.recordar = ctk.CTkLabel(izquierda, text="", font=fuente(11), text_color=ACENTO, wraplength=290,
+                                     justify="left")
+        self.recordar.pack(anchor="w", padx=18, pady=(8, 0))
+        self.error = ctk.CTkLabel(izquierda, text="", font=fuente(11), text_color=legible("#F97066"), wraplength=290)
+        self.error.pack(anchor="w", padx=18)
+        self.boton = ctk.CTkButton(izquierda, text="Guardar y avisar", height=40, corner_radius=20,
+                                   font=fuente(14, "bold"), fg_color=RELLENO, hover_color=RELLENO_HOVER,
+                                   text_color="white", command=self.guardar)
+        self.boton.pack(fill="x", padx=18, pady=(6, 16), side="bottom")
+        self.lista = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.lista.pack(side="left", fill="both", expand=True, padx=(8, 16), pady=16)
+        self.pintar()
+
+    def aviso_recordar(self):
+        examen = self.examen.get().strip()
+        dias = nx.dias_para_recordar(examen)
+        self.recordar.configure(text=(f"🔔 Se recordará a los doctores {'a los 10 días' if dias == 10 else 'al día siguiente'}"
+                                      if examen else ""))
+
+    def guardar(self):
+        paciente, examen = self.campos["paciente"].get().strip(), self.examen.get().strip()
+        texto_fecha = self.campos["fecha"].get().strip()
+        try:
+            fecha = (datetime.strptime(texto_fecha, "%d/%m/%Y").date().isoformat() if texto_fecha
+                     else datetime.now().date().isoformat())
+        except ValueError:
+            self.error.configure(text="La fecha debe ser como 28/12/2026.")
+            return
+        if not paciente or not examen:
+            self.error.configure(text="Escriba el paciente y el examen.")
+            return
+        nube = self.app.nube_doctores()
+        if nube is None:
+            return
+        self.boton.configure(state="disabled", text="Guardando…")
+        datos = (paciente, examen, fecha, "Recepción", self.campos["propietario"].get(), self.campos["nota"].get())
+
+        def subir():
+            try:
+                nube.agregar(*datos)
+                error = ""
+            except nx.ErrorNube as e:
+                error = str(e)
+            self.app.eventos.put(("llamar", lambda: self._guardado(error)))
+
+        threading.Thread(target=subir, daemon=True).start()
+
+    def _guardado(self, error: str):
+        if not self.winfo_exists():
+            return
+        self.boton.configure(state="normal", text="Guardar y avisar")
+        self.error.configure(text=error)
+        if not error:
+            for clave in ("paciente", "propietario", "nota"):
+                self.campos[clave].delete(0, "end")
+            self.examen.set("")
+            self.aviso_recordar()
+            if self.app.vigia_examenes:
+                self.app.vigia_examenes.ahora()
+
+    def borrar(self, k: str, e: dict):
+        if not messagebox.askyesno("Exámenes", f"¿Quitar {e.get('paciente', '')} — {e.get('examen', '')}?", parent=self):
+            return
+        nube = self.app.nube_doctores()
+
+        def quitar():
+            try:
+                nube.borrar(k)
+            except nx.ErrorNube:
+                pass
+            if self.app.vigia_examenes:
+                self.app.vigia_examenes.ahora()
+
+        threading.Thread(target=quitar, daemon=True).start()
+
+    def pintar(self):
+        for w in self.lista.winfo_children():
+            w.destroy()
+        lista = self.app.examenes_nube
+        grupos = (("POR LEER HOY", nx.por_leer_hoy(lista), legible("#F97066")),
+                  ("EN CAMINO", nx.proximos(lista), ACENTO),
+                  ("LEÍDOS (últimos 30 días)", nx.leidos(lista)[:30], VERDE))
+        for titulo, filas, color in grupos:
+            ctk.CTkLabel(self.lista, text=f"{titulo} ({len(filas)})", font=fuente(12, "bold"), text_color=color,
+                         anchor="w").pack(fill="x", padx=4, pady=(10, 4))
+            for k, e in filas:
+                tarjeta = ctk.CTkFrame(self.lista, fg_color=PANEL_2, corner_radius=12, border_width=1,
+                                       border_color=NEON_SUAVE)
+                tarjeta.pack(fill="x", padx=4, pady=3)
+                if e.get("estado") != "leido":  # (antes que el texto, para que siempre tenga su espacio)
+                    ctk.CTkButton(tarjeta, text="🗑", width=34, height=30, corner_radius=15, fg_color="transparent",
+                                  hover_color=PANEL, text_color=TEXTO_SUAVE,
+                                  command=lambda k=k, e=e: self.borrar(k, e)).pack(side="right", padx=8)
+                texto = ctk.CTkFrame(tarjeta, fg_color="transparent")
+                texto.pack(side="left", fill="x", expand=True, padx=14, pady=8)
+                ctk.CTkLabel(texto, text=f"{e.get('paciente', '')}  ·  {e.get('examen', '')}", font=fuente(14, "bold"),
+                             text_color=TEXTO, anchor="w").pack(fill="x")
+                if e.get("estado") == "leido":
+                    detalle = f"✔ Leído por {e.get('leido_por', '')}"
+                else:
+                    detalle = (f"Muestra: {nx.fecha_corta(e.get('fecha_muestra', ''))} · se recuerda "
+                               f"{nx.fecha_corta(e.get('recordar', ''))} · registró {e.get('creado_por', '')}")
+                if e.get("propietario"):
+                    detalle = f"Propietario: {e['propietario']} · " + detalle
+                ctk.CTkLabel(texto, text=detalle, font=fuente(11), text_color=TEXTO_SUAVE, anchor="w",
+                             justify="left", wraplength=420).pack(fill="x")
+            if not filas:
+                ctk.CTkLabel(self.lista, text="—", font=fuente(12), text_color=TEXTO_SUAVE, anchor="w").pack(fill="x", padx=8)
 
 
 class DialogoCita(ctk.CTkToplevel):

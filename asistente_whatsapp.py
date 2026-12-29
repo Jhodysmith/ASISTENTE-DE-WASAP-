@@ -21,6 +21,7 @@ if sys.stdout is None or sys.stderr is None:
 
 import hashlib
 import json
+import math
 import logging
 import queue
 import re
@@ -88,7 +89,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -188,32 +189,36 @@ ctk.set_appearance_mode("dark")  # controles con colores por defecto (campos, li
 # Paleta de la interfaz. Con el fondo translúcido, Windows SUMA estos colores a lo que hay detrás de la ventana:
 # los tonos oscuros se ven como vidrio y los claros quedan nítidos. Por eso: textos claros sobre rellenos oscuros,
 # y nunca rellenos brillantes con texto blanco (sobre un fondo claro se lavarían y el texto desaparecería).
-# Estilo "neón azul": paneles azul noche con bordes luminosos.
-FONDO = "#06142A"
-PANEL = "#0A1B36"
-FONDO_CHAT = "#040C1A"
-ACENTO = "#4CC9FF"  # texto, íconos y bordes destacados
-NEON = "#1E90FF"  # bordes luminosos de los paneles y del botón activo
-NEON_SUAVE = "#1D5CA8"  # bordes de los botones secundarios
-RELLENO = "#0B3D7A"  # relleno de botones principales y elementos seleccionados
-RELLENO_HOVER = "#1257A8"
-BURBUJA_CLIENTE = "#0A1A35"
-BURBUJA_NEGOCIO = "#05343F"
-BORDE_CLIENTE = "#2F6FD8"
-BORDE_NEGOCIO = "#22C7E8"
-VERDE = "#34D399"  # botón Finalizar
-TEXTO = "#FFFFFF"
-TEXTO_SUAVE = "#B9CBE3"
-BORDE = "#1D4F8F"
-SELECCION = "#0B2C57"
+# Estilo "centro de control": cristal azul noche, bordes de 1 px que se iluminan en cian al usarlos.
+FONDO = "#030812"  # fondo principal
+PANEL = "#071426"  # paneles principales (cabecera, editor, agenda)
+PANEL_2 = "#0A2340"  # paneles secundarios y casillas libres
+SELECCION = "#103B60"  # elemento seleccionado
+FONDO_CHAT = "#040B17"
+NEON = "#007BFF"  # azul eléctrico
+ACENTO = "#00D9FF"  # cian principal: texto, íconos y bordes activos
+CIAN_LUZ = "#55EFFF"  # cian luminoso: brillos y destellos
+NEON_SUAVE = "#123E6B"  # borde de 1 px en reposo (azul profundo)
+RELLENO = "#06386B"  # relleno de botones principales
+RELLENO_HOVER = "#0A4E92"
+BURBUJA_CLIENTE = "#102C42"
+BURBUJA_NEGOCIO = "#064A45"
+BORDE_CLIENTE = "#3D5D7A"  # azul grisáceo
+BORDE_NEGOCIO = "#1FA898"  # verde azulado
+VERDE = "#00D69B"  # éxito / Finalizar
+AMARILLO = "#FFB52E"  # advertencia
+ROJO = "#FF405A"  # error / urgente / hora actual
+TEXTO = "#EAF7FF"
+TEXTO_SUAVE = "#8CA9BC"
+BORDE = "#123E6B"
 AVATARES = ["#9A3B2F", "#8A5A12", "#1F6B3E", "#2A4E8C", "#5B3D99", "#8C2F5A", "#0E6676", "#8F4520"]
 # Barra lateral
 LATERAL = "#000000"  # negro puro = vidrio: deja ver el fondo translúcido de la ventana
-LATERAL_TARJETA = "#0A1F3F"
-LATERAL_ELEGIDO = "#0D2D5C"
-LATERAL_TEXTO = "#FFFFFF"
-LATERAL_SUAVE = "#B9CBE3"
-LATERAL_ACENTO = "#4CC9FF"
+LATERAL_TARJETA = "#071426"  # tarjeta bajo el cursor
+LATERAL_ELEGIDO = "#103B60"  # tarjeta elegida
+LATERAL_TEXTO = "#EAF7FF"
+LATERAL_SUAVE = "#8CA9BC"
+LATERAL_ACENTO = "#00D9FF"
 # Etiquetas de estado de cada conversación: (fondo en la barra oscura, texto en la barra oscura, fondo claro, texto claro)
 ESTADOS = {
     "urgente": ("#4A1D1A", "#FDA29B", "#FEF3F2", "#B42318"),
@@ -1778,6 +1783,47 @@ def aplicar_fondo_ventana(ventana, modo: str, transparencia: int = 0) -> None:
         logging.getLogger(__name__).warning("No se pudo aplicar el fondo de ventana %s: %s", modo, e)
 
 
+def animar_color(widget, opcion: str, desde: str, hasta: str, pasos: int = 7, ms: int = 18) -> None:
+    """Transición suave de un color (`border_color`, `fg_color`...) de un widget de customtkinter. Una transición
+    nueva sobre el mismo widget y opción reemplaza a la anterior."""
+    marca = object()
+    setattr(widget, f"_anim_{opcion}", marca)
+
+    def paso(i: int):
+        try:
+            if getattr(widget, f"_anim_{opcion}", None) is not marca or not widget.winfo_exists():
+                return
+            widget.configure(**{opcion: mezclar(desde, hasta, i / pasos)})
+        except Exception:  # noqa: BLE001 - el widget se destruyó a mitad de la animación
+            return
+        if i < pasos:
+            widget.after(ms, paso, i + 1)
+
+    paso(1)
+
+
+def brillo_neon(widget, normal: str = NEON_SUAVE, activo: str = ACENTO, foco: bool = False):
+    """Borde que se ilumina en cian al pasar el cursor (con `foco`, también mientras se escribe en el campo)."""
+    estado = {"color": normal, "encima": False, "foco": False}
+
+    def ir(_e=None):
+        color = activo if estado["encima"] or estado["foco"] else normal
+        if color != estado["color"]:
+            animar_color(widget, "border_color", estado["color"], color)
+            estado["color"] = color
+
+    def cambia(clave, valor):
+        estado[clave] = valor
+        ir()
+
+    widget.bind("<Enter>", lambda _e: cambia("encima", True), add="+")
+    widget.bind("<Leave>", lambda _e: cambia("encima", False), add="+")
+    if foco:
+        widget.bind("<FocusIn>", lambda _e: cambia("foco", True), add="+")
+        widget.bind("<FocusOut>", lambda _e: cambia("foco", False), add="+")
+    return widget
+
+
 def fuente(tam: int = 13, peso: str = "normal") -> ctk.CTkFont:
     return ctk.CTkFont(family="Segoe UI", size=tam, weight=peso)
 
@@ -1839,7 +1885,7 @@ class App:
             threading.Thread(target=self._redactor_ia, daemon=True).start()
 
         raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
-        raiz.geometry("1240x780")
+        raiz.geometry("1320x820")
         raiz.minsize(1000, 600)
         raiz.configure(fg_color=LATERAL)
         raiz.grid_columnconfigure(1, weight=1)
@@ -1852,6 +1898,8 @@ class App:
         self.barra_agenda.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
         self.agenda.al_cambiar = lambda: self.raiz.after_idle(self.barra_agenda.redibujar)
         self.cambiar_fondo_ventana(self.fondo_ventana.get())
+        self.notificaciones = Notificaciones(raiz)
+        self._entrada_suave()
         for clave in [c for c in self.recepcion.estado if c not in self.chats]:
             self.recepcion.cerrar(clave)
         self.revisar_conversaciones()
@@ -1870,19 +1918,64 @@ class App:
 
     # ---- construcción de la ventana
 
+    def _entrada_suave(self):
+        """La ventana aparece con un fundido corto en lugar de golpe."""
+        try:
+            destino = float(self.raiz.attributes("-alpha"))
+        except Exception:  # noqa: BLE001
+            return
+        pasos = 10
+
+        def paso(i: int):
+            try:
+                self.raiz.attributes("-alpha", destino * i / pasos)
+            except Exception:  # noqa: BLE001
+                return
+            if i < pasos:
+                self.raiz.after(22, paso, i + 1)
+
+        self.raiz.attributes("-alpha", 0.0)
+        self.raiz.after(60, paso, 1)
+
+    def _crear_divisor(self, lateral):
+        """Borde derecho de la barra lateral: se arrastra para hacerla más ancha o más angosta."""
+        divisor = tk.Frame(lateral, width=6, bg=LATERAL, cursor="sb_h_double_arrow", highlightthickness=0)
+        divisor.place(relx=1.0, rely=0, relheight=1.0, anchor="ne")
+        linea = tk.Frame(divisor, width=1, bg=NEON_SUAVE)
+        linea.place(relx=1.0, rely=0, relheight=1.0, anchor="ne")
+        escala = lateral._get_widget_scaling()
+
+        def mover(e):
+            ancho = (e.x_root - lateral.winfo_rootx()) / escala
+            lateral.configure(width=int(min(max(ancho, 280), 480)))
+
+        def soltar(_e):
+            guardar_en_env("ANCHO_LATERAL", str(int(lateral.cget("width"))))
+
+        for w in (divisor, linea):
+            w.bind("<B1-Motion>", mover)
+            w.bind("<ButtonRelease-1>", soltar)
+            w.bind("<Enter>", lambda _e: linea.configure(bg=ACENTO))
+            w.bind("<Leave>", lambda _e: linea.configure(bg=NEON_SUAVE))
+
     def _crear_lateral(self):
-        lateral = ctk.CTkFrame(self.raiz, width=330, corner_radius=0, fg_color=LATERAL)
+        try:
+            ancho = int(os.getenv("ANCHO_LATERAL", "350"))
+        except ValueError:
+            ancho = 350
+        lateral = ctk.CTkFrame(self.raiz, width=min(max(ancho, 280), 480), corner_radius=0, fg_color=LATERAL)
         lateral.grid(row=0, column=0, rowspan=2, sticky="nsw")
         lateral.grid_propagate(False)
         lateral.grid_rowconfigure(3, weight=1)
         lateral.grid_columnconfigure(0, weight=1)
+        self._crear_divisor(lateral)
 
         # Marca: logo, nombre de la clínica (editable) y estado de la conexión
         marca = ctk.CTkFrame(lateral, fg_color="transparent")
         marca.grid(row=0, column=0, sticky="ew", padx=18, pady=(20, 14))
         marca.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(marca, text="🐾", width=44, height=44, corner_radius=12, fg_color=RELLENO, text_color="white",
-                     font=fuente(20)).grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        self.nucleo = Nucleo(marca, 58)
+        self.nucleo.grid(row=0, column=0, rowspan=2, padx=(0, 12))
         self.titulo_negocio = ctk.CTkLabel(marca, text=NOMBRE_NEGOCIO, font=fuente(16, "bold"),
                                            text_color=LATERAL_TEXTO, anchor="w")
         self.titulo_negocio.grid(row=0, column=1, sticky="ew")
@@ -1892,18 +1985,19 @@ class App:
                                    anchor="w")
         self.estado.grid(row=1, column=1, columnspan=2, sticky="ew")
 
-        self.buscar = ctk.CTkEntry(lateral, height=40, corner_radius=20, border_width=2, border_color=NEON_SUAVE,
+        self.buscar = ctk.CTkEntry(lateral, height=40, corner_radius=20, border_width=1, border_color=NEON_SUAVE,
                                    fg_color=LATERAL_TARJETA,
                                    text_color=LATERAL_TEXTO, placeholder_text="🔍  Buscar por nombre o número",
                                    placeholder_text_color=LATERAL_SUAVE, font=fuente(13))
         self.buscar.grid(row=1, column=0, sticky="ew", padx=16)
         self.buscar.bind("<KeyRelease>", lambda _e: self.refrescar_lista())
+        brillo_neon(self.buscar, foco=True)
 
         seccion = ctk.CTkFrame(lateral, fg_color="transparent")
         seccion.grid(row=2, column=0, sticky="ew", padx=20, pady=(16, 6))
         ctk.CTkLabel(seccion, text="CONVERSACIONES", font=fuente(11, "bold"), text_color=LATERAL_SUAVE).pack(side="left")
-        self.contador = ctk.CTkLabel(seccion, text="0", width=26, height=20, corner_radius=10, fg_color=LATERAL_TARJETA,
-                                     text_color=LATERAL_TEXTO, font=fuente(11, "bold"))
+        self.contador = ctk.CTkLabel(seccion, text="0", width=26, height=20, corner_radius=10, fg_color=SELECCION,
+                                     text_color=CIAN_LUZ, font=fuente(11, "bold"))
         self.contador.pack(side="left", padx=8)
 
         self.lista = ctk.CTkScrollableFrame(lateral, fg_color=LATERAL, corner_radius=0, scrollbar_button_color=LATERAL_TARJETA,
@@ -1932,11 +2026,11 @@ class App:
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
                                     fg_color="#33505C", button_color="white", button_hover_color="#E6EEF1")
         self.interruptor_agenda.pack(fill="x", pady=(0, 10))
-        estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=LATERAL_TARJETA,
+        estilo_nav = dict(height=38, corner_radius=19, font=fuente(13), fg_color=PANEL,
                           hover_color=LATERAL_ELEGIDO, text_color=LATERAL_TEXTO, anchor="w", border_width=1,
                           border_color=NEON_SUAVE)
-        ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav).pack(fill="x", pady=(0, 6))
-        ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav).pack(fill="x", pady=(0, 10))
+        brillo_neon(ctk.CTkButton(pie, text="📝   Respuestas guardadas", command=self.abrir_editor, **estilo_nav)).pack(fill="x", pady=(0, 6))
+        brillo_neon(ctk.CTkButton(pie, text="🤖   Menú de bienvenida", command=self.abrir_editor_menu, **estilo_nav)).pack(fill="x", pady=(0, 10))
         self.info_menu = ctk.CTkLabel(pie, text="", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
         self.info_menu.pack(fill="x")
         self.info_gemini = ctk.CTkLabel(pie, text="Comprobando la IA...", font=fuente(11), text_color=LATERAL_SUAVE, anchor="w")
@@ -1982,13 +2076,13 @@ class App:
 
     def _crear_conversacion(self):
         # El chat es una tarjeta redondeada que flota sobre el fondo de vidrio de la ventana.
-        zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL, border_width=2,
+        zona = ctk.CTkFrame(self.raiz, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL, border_width=1,
                             border_color=NEON)
         zona.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=(12, 8))
         zona.grid_rowconfigure(2, weight=1)
         zona.grid_columnconfigure(0, weight=1)
 
-        self.cabecera_chat = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, height=74, border_width=2,
+        self.cabecera_chat = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, height=78, border_width=1,
                                           border_color=NEON_SUAVE)
         self.cabecera_chat.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 4))
         self.cabecera_chat.grid_propagate(False)
@@ -2001,7 +2095,7 @@ class App:
         self.burbujas.grid_columnconfigure(0, weight=1)
 
         # Tarjeta de la respuesta sugerida
-        self.tarjeta = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, border_width=2, border_color=NEON_SUAVE)
+        self.tarjeta = ctk.CTkFrame(zona, fg_color=PANEL, corner_radius=16, border_width=1, border_color="#0B5F86")
         self.tarjeta.grid(row=3, column=0, sticky="ew", padx=20, pady=(8, 18))
         self.tarjeta.grid_columnconfigure(0, weight=1)
 
@@ -2042,6 +2136,10 @@ class App:
         self.btn_guardadas.grid(row=0, column=2, padx=3)
         self.btn_regenerar = ctk.CTkButton(controles, text="✨ Con IA", width=92, command=self.regenerar, **estilo_secundario)
         self.btn_regenerar.grid(row=0, column=3, padx=3)
+        for boton in (self.btn_imagen, self.btn_guardadas, self.btn_regenerar):
+            brillo_neon(boton)
+        brillo_neon(self.notas, foco=True)
+        brillo_neon(self.borrador, foco=True)
         self.btn_enviar = ctk.CTkButton(
             controles, text="Enviar  ➤", width=118, height=38, corner_radius=19, font=fuente(13, "bold"),
             fg_color=RELLENO, hover_color=RELLENO_HOVER, border_width=2, border_color=NEON, command=self.enviar,
@@ -2073,6 +2171,8 @@ class App:
 
     def poner_estado(self, texto: str, color: str = LATERAL_ACENTO):
         self.estado.configure(text=f"●  {texto}", text_color=color)
+        if getattr(self, "nucleo", None):
+            self.nucleo.estado = color
 
     def _ev_qr(self, datos: str):
         self.reiniciando = False
@@ -2204,10 +2304,18 @@ class App:
         subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ABRIR=1"], close_fds=True)
         self.raiz.after(500, self.raiz.destroy)
 
-    def avisar(self, titulo: str, texto: str):
+    def avisar(self, titulo: str, texto: str, nivel: str = "importante"):
         """Aviso que NO detiene el asistente (messagebox sí lo detenía: mientras estaba abierto no se procesaban
-        los mensajes de los clientes). Si llegan varios, se juntan en la misma ventana."""
+        los mensajes de los clientes): una notificación flotante; "Ver ahora" abre el texto completo."""
         self.aviso.configure(text=f"{titulo}: {texto.splitlines()[0][:90]}", text_color="#F97066")
+        notificaciones = getattr(self, "notificaciones", None)
+        if notificaciones is not None:
+            notificaciones.mostrar(titulo, texto, nivel, al_ver=lambda: self._detalle_aviso(titulo, texto))
+            return
+        self._detalle_aviso(titulo, texto)
+
+    def _detalle_aviso(self, titulo: str, texto: str):
+        """Ventana con el texto completo de un aviso; si llegan varios, se juntan en la misma ventana."""
         ventana = getattr(self, "_ventana_aviso", None)
         if ventana is not None and ventana.winfo_exists():
             ventana.texto.configure(text=texto[:600])
@@ -3032,8 +3140,9 @@ class App:
                 t["foto"].configure(bg=fondo)
             if viejos.get("fondo") != fondo:
                 elegido = clave == self.actual
-                t["marco"].configure(fg_color=fondo, border_width=2 if elegido else 0,
-                                     border_color=NEON if elegido else fondo)
+                t["marco"].configure(fg_color=fondo, border_width=1 if elegido else 0, border_color=fondo)
+                if elegido:
+                    animar_color(t["marco"], "border_color", fondo, ACENTO, pasos=10, ms=25)
             if viejos.get("hora") != nuevos["hora"]:
                 t["hora"].configure(text=nuevos["hora"][0], text_color=nuevos["hora"][1])
             if viejos.get("vista") != vista:
@@ -3098,8 +3207,10 @@ class App:
         if chat and 0 <= ya_dibujados <= len(chat.historial):
             # Mismo chat: solo se añaden los mensajes nuevos (redibujar todo con cada mensaje traba la ventana).
             self._dibujar_cabecera(chat)
+            self._destello = True
             for i in range(ya_dibujados + 1, len(chat.historial) + 1):
                 self.burbuja(i, chat.historial[i - 1])
+            self._destello = False
             if len(chat.historial) > ya_dibujados:
                 self.bajar_scroll()
             self._dibujado = (self.actual, id(chat), len(chat.historial))
@@ -3175,17 +3286,22 @@ class App:
         # Selector Automático / Manual
         for etiqueta, manual in (("🤖  Automático", False), ("⚡  Manual", True)):
             activo = chat.manual == manual
-            ctk.CTkButton(acciones, text=etiqueta, width=118, height=38, corner_radius=19, font=fuente(12, "bold"),
-                          fg_color=RELLENO if activo else PANEL, hover_color=RELLENO_HOVER if activo else SELECCION,
-                          border_width=2, border_color=NEON if activo else NEON_SUAVE,
-                          text_color="white" if activo else TEXTO_SUAVE,
-                          command=None if activo else self.cambiar_modo).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(acciones, text="❔  Preguntar si finaliza", command=self.preguntar_cierre, width=170, height=38,
-                      corner_radius=19, font=fuente(12), fg_color=PANEL, hover_color=SELECCION, text_color=TEXTO,
-                      border_width=2, border_color=NEON_SUAVE).pack(side="left", padx=(4, 8))
-        ctk.CTkButton(acciones, text="✔  Finalizar", command=self.finalizar_conversacion, width=118, height=38,
-                      corner_radius=19, font=fuente(12, "bold"), fg_color="#053B2E", hover_color="#065F46",
-                      border_width=2, border_color=VERDE, text_color="white").pack(side="left")
+            boton = ctk.CTkButton(acciones, text=etiqueta, width=118, height=38, corner_radius=19,
+                                  font=fuente(12, "bold"), fg_color="#0A3D6B" if activo else PANEL,
+                                  hover_color="#0E4C84" if activo else PANEL_2, border_width=1,
+                                  border_color=ACENTO if activo else NEON_SUAVE,
+                                  text_color=CIAN_LUZ if activo else TEXTO_SUAVE,
+                                  command=None if activo else self.cambiar_modo)
+            boton.pack(side="left", padx=(0, 8))
+            if not activo:
+                brillo_neon(boton)
+        brillo_neon(ctk.CTkButton(acciones, text="❔  Preguntar si finaliza", command=self.preguntar_cierre, width=170,
+                                  height=38, corner_radius=19, font=fuente(12), fg_color=PANEL, hover_color=PANEL_2,
+                                  text_color=TEXTO, border_width=1, border_color=NEON_SUAVE)).pack(side="left", padx=(4, 8))
+        brillo_neon(ctk.CTkButton(acciones, text="✔  Finalizar", command=self.finalizar_conversacion, width=118,
+                                  height=38, corner_radius=19, font=fuente(12, "bold"), fg_color="#03382C",
+                                  hover_color="#04513F", border_width=1, border_color=VERDE, text_color="white"),
+                    normal=VERDE, activo="#7CFFD6").pack(side="left")
 
     def burbuja(self, fila: int, m: Mensaje):
         if m.rol == "sistema":  # ficha interna con la solicitud recogida por el menú
@@ -3198,9 +3314,12 @@ class App:
         del_cliente = m.rol == "cliente"
         contenedor = ctk.CTkFrame(self.burbujas, fg_color="transparent")
         contenedor.grid(row=fila, column=0, sticky="w" if del_cliente else "e", padx=22, pady=3)
+        borde = BORDE_CLIENTE if del_cliente else BORDE_NEGOCIO
         globo = ctk.CTkFrame(contenedor, fg_color=BURBUJA_CLIENTE if del_cliente else BURBUJA_NEGOCIO, corner_radius=14,
-                             border_width=1, border_color=BORDE_CLIENTE if del_cliente else BORDE_NEGOCIO)
+                             border_width=1, border_color=borde)
         globo.pack()
+        if getattr(self, "_destello", False):
+            animar_color(globo, "border_color", CIAN_LUZ, borde, pasos=14, ms=45)
         if m.imagen and Path(m.imagen).exists():
             try:
                 foto = Image.open(m.imagen)
@@ -3962,14 +4081,339 @@ class DialogoCita(ctk.CTkToplevel):
             self.destroy()
 
 
+def huella_del_icono(lado: int) -> Image.Image | None:
+    """La huella blanca del icono de la app (sin el cuadrado de fondo), de `lado` px como máximo."""
+    from PIL import ImageChops, ImageFilter
+
+    try:
+        icono = Image.open(CARPETA / "icono.ico")
+        icono.size = (256, 256)
+        icono = icono.convert("RGBA")
+    except Exception:  # noqa: BLE001
+        return None
+    gris = icono.convert("L").point(lambda v: 255 if v > 200 else 0)
+    opaco = icono.getchannel("A").point(lambda v: 255 if v > 250 else 0)
+    mascara = ImageChops.multiply(gris, opaco).filter(ImageFilter.MinFilter(3))
+    caja = mascara.getbbox()
+    if not caja:
+        return None
+    huella = Image.new("RGBA", icono.size, (255, 255, 255, 0))
+    huella.putalpha(mascara)
+    huella = huella.crop(caja)
+    huella.thumbnail((lado, lado), Image.LANCZOS)
+    return huella
+
+
+class Nucleo(tk.Canvas):
+    """Logo animado de la barra lateral: la huella de la app en un núcleo de energía cian que late, con anillos que
+    giran despacio y un punto en órbita. El puntito de abajo a la derecha muestra el estado de WhatsApp."""
+
+    CUADROS = 48  # cuadros por vuelta (~3 s)
+    MS = 65
+
+    def __init__(self, padre, tam: int = 58):
+        self.esc = padre._get_widget_scaling() if hasattr(padre, "_get_widget_scaling") else 1.0
+        self.T = round(tam * self.esc)
+        super().__init__(padre, width=self.T, height=self.T, bg=LATERAL, highlightthickness=0)
+        self.estado = "#FFE08A"  # color del estado de la conexión
+        self.cuadros = [ImageTk.PhotoImage(img) for img in self._dibujar_cuadros()]
+        self.imagen = self.create_image(0, 0, image=self.cuadros[0], anchor="nw")
+        r = max(4, round(5 * self.esc))
+        self.punto_halo = self.create_oval(self.T - 3 * r, self.T - 3 * r, self.T, self.T, fill=LATERAL, outline="")
+        self.punto = self.create_oval(self.T - 2.5 * r, self.T - 2.5 * r, self.T - 0.5 * r, self.T - 0.5 * r,
+                                      fill=self.estado, outline=LATERAL, width=max(1, round(self.esc)))
+        self.i = 0
+        self.after(self.MS, self._latir)
+
+    def _dibujar_cuadros(self) -> list:
+        from PIL import ImageDraw, ImageFilter
+
+        k = 2  # se dibuja al doble y se reduce: bordes suaves
+        T = self.T * k
+        cian, luz, azul = _rgb(ACENTO), _rgb(CIAN_LUZ), _rgb(NEON)
+        lado = int(T * 0.34)
+        huella = huella_del_icono(lado)
+        brillo_huella = None
+        if huella is not None:
+            brillo_huella = Image.new("RGBA", huella.size, cian + (0,))
+            brillo_huella.putalpha(huella.getchannel("A").filter(ImageFilter.GaussianBlur(3 * k)))
+        cuadros = []
+        for n in range(self.CUADROS):
+            fase = n / self.CUADROS
+            pulso = 0.5 + 0.5 * math.sin(fase * 2 * math.pi)  # 0..1
+            img = Image.new("RGBA", (T, T), _rgb(LATERAL) + (255,))
+            # Halo que late.
+            halo = Image.new("L", (T, T), 0)
+            ImageDraw.Draw(halo).ellipse((T * 0.16, T * 0.16, T * 0.84, T * 0.84), outline=255, width=int(5 * k))
+            halo = halo.filter(ImageFilter.GaussianBlur((4 + 3 * pulso) * k))
+            halo = halo.point(lambda v, f=0.55 + 0.45 * pulso: int(v * f))
+            img.paste(Image.new("RGBA", (T, T), cian + (255,)), (0, 0), halo)
+            d = ImageDraw.Draw(img)
+            # Núcleo oscuro con borde cian.
+            d.ellipse((T * 0.2, T * 0.2, T * 0.8, T * 0.8), fill=_rgb("#04101F") + (255,))
+            borde = tuple(int(c1 + (c2 - c1) * pulso) for c1, c2 in zip(cian, luz))
+            d.ellipse((T * 0.2, T * 0.2, T * 0.8, T * 0.8), outline=borde + (255,), width=int(1.5 * k))
+            # Anillo segmentado que gira despacio.
+            giro = fase * 360
+            for a in range(0, 360, 60):
+                d.arc((T * 0.06, T * 0.06, T * 0.94, T * 0.94), a + giro, a + giro + 34, fill=azul + (255,),
+                      width=int(1.5 * k))
+            d.arc((T * 0.12, T * 0.12, T * 0.88, T * 0.88), -giro * 1.5, -giro * 1.5 + 90, fill=cian + (200,),
+                  width=int(1 * k))
+            # Huella con un poco de brillo.
+            if huella is not None:
+                x, y = (T - huella.width) // 2, (T - huella.height) // 2
+                img.alpha_composite(brillo_huella, (x, y))
+                img.alpha_composite(huella, (x, y))
+            # Punto en órbita (elipse inclinada).
+            ang = fase * 2 * math.pi
+            ox = T / 2 + math.cos(ang) * T * 0.41
+            oy = T / 2 + math.sin(ang) * T * 0.17 - math.cos(ang) * T * 0.12
+            brillo = Image.new("L", (T, T), 0)
+            ImageDraw.Draw(brillo).ellipse((ox - 4 * k, oy - 4 * k, ox + 4 * k, oy + 4 * k), fill=255)
+            img.paste(Image.new("RGBA", (T, T), luz + (255,)), (0, 0), brillo.filter(ImageFilter.GaussianBlur(3 * k)))
+            ImageDraw.Draw(img).ellipse((ox - 1.6 * k, oy - 1.6 * k, ox + 1.6 * k, oy + 1.6 * k), fill=(255, 255, 255, 255))
+            cuadros.append(img.resize((self.T, self.T), Image.LANCZOS).convert("RGB"))
+        return cuadros
+
+    def _latir(self):
+        try:
+            if not self.winfo_exists():
+                return
+            if self.winfo_toplevel().state() != "iconic":  # minimizada: no se gasta nada en animar
+                self.i = (self.i + 1) % self.CUADROS
+                self.itemconfigure(self.imagen, image=self.cuadros[self.i])
+                pulso = 0.5 + 0.5 * math.sin(self.i / self.CUADROS * 4 * math.pi)
+                self.itemconfigure(self.punto, fill=self.estado)
+                self.itemconfigure(self.punto_halo, fill=mezclar(LATERAL, self.estado, 0.15 + 0.35 * pulso))
+        except Exception:  # noqa: BLE001 - es solo estética
+            return
+        self.after(self.MS, self._latir)
+
+
+class Notificacion(tk.Toplevel):
+    """Notificación holográfica flotante (abajo a la derecha): entra deslizándose, el núcleo late y se desvanece
+    sola. No toma el foco, así que no interrumpe lo que se esté escribiendo en otra aplicación."""
+
+    CLAVE = "#010203"  # color que Windows vuelve transparente (esquinas redondeadas)
+
+    def __init__(self, gestor: "Notificaciones", titulo: str, texto: str, nivel: str, al_ver, segundos: int):
+        super().__init__(gestor.raiz)
+        self.gestor, self.al_ver, self.cerrando = gestor, al_ver, False
+        self.color = Notificaciones.COLORES.get(nivel, ACENTO)
+        self.esc = gestor.raiz._get_window_scaling()
+        px = lambda v: round(v * self.esc)  # noqa: E731
+        self.px = px
+        self.W, self.H = px(Notificaciones.ANCHO), px(Notificaciones.ALTO)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.attributes("-alpha", 0.0)
+        transparente = not os.getenv("BURBUJA_SIN_TRANSPARENCIA")
+        fondo = self.CLAVE if transparente else LATERAL
+        self.configure(bg=fondo)
+        if transparente:
+            self.attributes("-transparentcolor", self.CLAVE)
+        c = self.lienzo = tk.Canvas(self, width=self.W, height=self.H, bg=fondo, highlightthickness=0)
+        c.pack()
+        self.panel = ImageTk.PhotoImage(self._panel(fondo))
+        c.create_image(0, 0, image=self.panel, anchor="nw")
+        # Núcleo con la huella.
+        cx, cy, r = px(44), self.H / 2, px(22)
+        self.cx, self.cy, self.r = cx, cy, r
+        self.anillo = c.create_oval(cx - r - px(5), cy - r - px(5), cx + r + px(5), cy + r + px(5),
+                                    outline=self.color, width=max(1, px(1)))
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#04101F", outline=self.color, width=max(1, px(2)))
+        huella = huella_del_icono(int(r * 1.15))
+        if huella is not None:
+            self.huella = ImageTk.PhotoImage(huella)
+            c.create_image(cx, cy, image=self.huella)
+        # Textos.
+        x = px(80)
+        c.create_text(x, px(16), text=titulo[:40], anchor="nw", fill=self.color, font=("Segoe UI", 10, "bold"))
+        c.create_text(self.W - px(34), px(17), text=datetime.now().strftime("%I:%M %p").lstrip("0").lower(),
+                      anchor="ne", fill=TEXTO_SUAVE, font=("Segoe UI", 8))
+        resumen = " ".join(texto.split())
+        resumen = resumen if len(resumen) <= 70 else resumen[:68].rstrip() + "…"  # 2 líneas como máximo
+        c.create_text(x, px(36), text=resumen, anchor="nw", fill=TEXTO, width=self.W - x - px(16),
+                      font=("Segoe UI", 9))
+        # Botones "Ver ahora" y cerrar.
+        bx0, by0, bx1, by1 = self.W - px(104), self.H - px(32), self.W - px(16), self.H - px(10)
+        self.boton = c.create_rectangle(bx0, by0, bx1, by1, outline=self.color, fill="#06223A", width=max(1, px(1)),
+                                        tags="ver")
+        c.create_text((bx0 + bx1) / 2, (by0 + by1) / 2, text="Ver ahora ›", fill=TEXTO, font=("Segoe UI", 9, "bold"),
+                      tags="ver")
+        c.create_text(self.W - px(16), px(14), text="✕", anchor="ne", fill=TEXTO_SUAVE, font=("Segoe UI", 10),
+                      tags="cerrar")
+        c.tag_bind("ver", "<Button-1>", lambda _e: self.ver())
+        c.tag_bind("cerrar", "<Button-1>", lambda _e: self.cerrar())
+        for tag in ("ver", "cerrar"):
+            c.tag_bind(tag, "<Enter>", lambda _e: c.configure(cursor="hand2"))
+            c.tag_bind(tag, "<Leave>", lambda _e: c.configure(cursor=""))
+        c.tag_bind("ver", "<Enter>", lambda _e: c.itemconfigure(self.boton, fill="#0A3A5E"), add="+")
+        c.tag_bind("ver", "<Leave>", lambda _e: c.itemconfigure(self.boton, fill="#06223A"), add="+")
+        self.encima = False
+        self.bind("<Enter>", lambda _e: setattr(self, "encima", True))
+        self.bind("<Leave>", lambda _e: setattr(self, "encima", False))
+        self.restante = segundos * 1000
+        self.y = 0
+        self.fase = 0
+
+    def _panel(self, fondo: str) -> Image.Image:
+        """Panel de cristal oscuro con borde y resplandor del color del nivel."""
+        from PIL import ImageDraw, ImageFilter
+
+        k, W, H, m = 2, self.W * 2, self.H * 2, self.px(6) * 2
+        img = Image.new("RGBA", (W, H), _rgb(fondo) + (255,))
+        brillo = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(brillo).rounded_rectangle((m, m, W - m, H - m), radius=self.px(16) * k, outline=255,
+                                                 width=self.px(3) * k)
+        brillo = brillo.filter(ImageFilter.GaussianBlur(self.px(4) * k)).point(lambda v: int(v * 0.8))
+        img.paste(Image.new("RGBA", (W, H), _rgb(self.color) + (255,)), (0, 0), brillo)
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle((m, m, W - m, H - m), radius=self.px(16) * k, fill=_rgb("#061426") + (255,),
+                            outline=_rgb(self.color) + (255,), width=max(1, self.px(1)) * k)
+        # Reflejo de cristal arriba.
+        d.rounded_rectangle((m + 6 * k, m + 3 * k, W - m - 6 * k, m + H * 0.32), radius=self.px(12) * k,
+                            fill=_rgb("#0A1E36") + (255,))
+        return img.resize((self.W, self.H), Image.LANCZOS)
+
+    def ubicar(self, y_destino: int, animar: bool = True):
+        """Mueve la notificación a su lugar en la pila (deslizándose si ya estaba visible)."""
+        x = self.winfo_screenwidth() - self.W - self.px(18)
+        if not animar or not self.y:
+            self.y = y_destino
+            self.geometry(f"{self.W}x{self.H}+{x}+{y_destino}")
+            return
+        desde = self.y
+        self.y = y_destino
+
+        def paso(i, pasos=8):
+            if self.cerrando or not self.winfo_exists():
+                return
+            t = 1 - (1 - i / pasos) ** 3
+            self.geometry(f"+{x}+{round(desde + (y_destino - desde) * t)}")
+            if i < pasos:
+                self.after(16, paso, i + 1)
+
+        paso(1)
+
+    def entrar(self):
+        """Entrada lateral: se desliza desde el borde derecho mientras aparece."""
+        x_fin = self.winfo_screenwidth() - self.W - self.px(18)
+        x_ini = self.winfo_screenwidth()
+        pasos = 14
+
+        def paso(i):
+            if self.cerrando or not self.winfo_exists():
+                return
+            t = 1 - (1 - i / pasos) ** 3
+            self.geometry(f"+{round(x_ini + (x_fin - x_ini) * t)}+{self.y}")
+            self.attributes("-alpha", 0.97 * min(1.0, t * 1.3))
+            if i < pasos:
+                self.after(16, paso, i + 1)
+
+        self.geometry(f"{self.W}x{self.H}+{x_ini}+{self.y}")
+        paso(1)
+        self.after(70, self._latir)
+
+    def _latir(self):
+        """Pulso del núcleo y cuenta regresiva (se pausa mientras el cursor está encima)."""
+        if self.cerrando or not self.winfo_exists():
+            return
+        self.fase += 1
+        pulso = 0.5 + 0.5 * math.sin(self.fase / 6)
+        d = self.r + self.px(3) + pulso * self.px(5)
+        self.lienzo.coords(self.anillo, self.cx - d, self.cy - d, self.cx + d, self.cy + d)
+        self.lienzo.itemconfigure(self.anillo, outline=mezclar("#061426", self.color, 0.3 + 0.7 * (1 - pulso)))
+        if not self.encima:
+            self.restante -= 70
+            if self.restante <= 0:
+                self.cerrar()
+                return
+        self.after(70, self._latir)
+
+    def ver(self):
+        if self.al_ver:
+            try:
+                self.al_ver()
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception("Error al abrir la notificación")
+        else:
+            raiz = self.gestor.raiz
+            raiz.deiconify()
+            raiz.lift()
+        self.cerrar()
+
+    def cerrar(self):
+        """Desaparición progresiva."""
+        if self.cerrando:
+            return
+        self.cerrando = True
+        pasos = 9
+
+        def paso(i):
+            try:
+                if not self.winfo_exists():
+                    return
+                self.attributes("-alpha", 0.97 * (1 - i / pasos))
+                if i < pasos:
+                    self.after(18, paso, i + 1)
+                    return
+                self.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self.gestor._cerrada(self)
+
+        paso(1)
+
+
+class Notificaciones:
+    """Cola de notificaciones holográficas: hasta 3 visibles a la vez, una encima de otra; las demás esperan."""
+
+    ANCHO, ALTO, MAXIMO = 340, 104, 3
+    COLORES = {"info": ACENTO, "importante": AMARILLO, "urgente": ROJO}
+
+    def __init__(self, raiz):
+        self.raiz = raiz
+        self.visibles: list[Notificacion] = []
+        self.cola: list[tuple] = []
+
+    def mostrar(self, titulo: str, texto: str, nivel: str = "info", al_ver=None, segundos: int = 10):
+        if len(self.visibles) >= self.MAXIMO:
+            self.cola.append((titulo, texto, nivel, al_ver, segundos))
+            return
+        try:
+            n = Notificacion(self, titulo, texto, nivel, al_ver, segundos)
+        except Exception:  # noqa: BLE001 - si algo falla, el aviso igual queda en la barra de estado
+            logging.getLogger(__name__).exception("No se pudo mostrar la notificación")
+            return
+        self.visibles.append(n)
+        self._acomodar(nueva=n)
+        n.entrar()
+
+    def _acomodar(self, nueva=None):
+        esc = self.raiz._get_window_scaling()
+        alto, sep = round(self.ALTO * esc), round(12 * esc)
+        abajo = self.raiz.winfo_screenheight() - round(64 * esc)  # sobre la barra de tareas
+        for i, n in enumerate(self.visibles):
+            n.ubicar(abajo - (i + 1) * alto - i * sep, animar=n is not nueva)
+
+    def _cerrada(self, n: Notificacion):
+        if n in self.visibles:
+            self.visibles.remove(n)
+            self._acomodar()
+        if self.cola and len(self.visibles) < self.MAXIMO:
+            self.raiz.after(150, lambda: self.mostrar(*self.cola.pop(0)) if self.cola else None)
+
+
 class BarraAgenda(ctk.CTkFrame):
     """Agenda del día como una barra, abajo en la ventana: cada casilla son 15 minutos. Clic (o arrastrar) en una
     casilla libre la marca ocupada; clic en una ocupada a mano la libera; clic en una cita muestra sus opciones."""
 
-    LIBRE, LIBRE_PASADA, BLOQUEO, ALMUERZO = "#0C2347", "#071429", "#475467", "#3B2F12"
+    LIBRE, LIBRE_PASADA, BLOQUEO, ALMUERZO, CITA = "#0A2340", "#06111F", "#3A4A5E", "#81520A", "#075A75"
 
     def __init__(self, padre, app: "App"):
-        super().__init__(padre, fg_color=FONDO_CHAT, corner_radius=18, bg_color=LATERAL, border_width=2,
+        super().__init__(padre, fg_color=PANEL, corner_radius=18, bg_color=LATERAL, border_width=1,
                          border_color=NEON)
         self.app = app
         self.fecha = datetime.now().date()
@@ -4070,8 +4514,10 @@ class BarraAgenda(ctk.CTkFrame):
                 continue
             color = color_servicio(cita.get("servicio", ""), self.app.recepcion.menu)[0]
             pendiente = cita["estado"] == "pendiente"
-            lienzo.create_rectangle(x0 + 1, arriba, x1 - 1, abajo, width=2, outline=mezclar(color, "#FFFFFF", 0.35),
-                                    fill=mezclar(color, FONDO_CHAT, 0.6) if pendiente else color)
+            lienzo.create_rectangle(x0 + 1, arriba, x1 - 1, abajo, width=1, outline=CIAN_LUZ if not pendiente else ACENTO,
+                                    fill=mezclar(self.CITA, PANEL, 0.55) if pendiente else self.CITA,
+                                    dash=(3, 2) if pendiente else None)
+            lienzo.create_rectangle(x0 + 2, arriba + 1, x1 - 2, arriba + 4, width=0, fill=color)  # color del servicio
             if x1 - x0 > 30:
                 nombre = cita.get("mascota") or cita.get("cliente") or cita.get("servicio", "")
                 lienzo.create_text((x0 + x1) / 2, (arriba + abajo) / 2, text=("⏳ " if pendiente else "") + nombre,
@@ -4082,16 +4528,18 @@ class BarraAgenda(ctk.CTkFrame):
                 h = minuto // 60
                 lienzo.create_text(x0 + 1, 8, text=f"{(h - 1) % 12 + 1}{'am' if h < 12 else 'pm'}",
                                    font=("Segoe UI", 8), fill=TEXTO_SUAVE, anchor="w")
-                lienzo.create_line(x0, 14, x0, arriba, fill="#2B3B55")
+                lienzo.create_line(x0, 14, x0, arriba, fill=NEON_SUAVE)
         if al_fin > al_ini and abre <= al_ini < cierra:
             x = (al_ini - abre) / PASO_AGENDA * paso
             lienzo.create_text(x + (al_fin - al_ini) / PASO_AGENDA * paso / 2, (arriba + abajo) / 2, text="Almuerzo",
-                               font=("Segoe UI", 8, "bold"), fill="#FEC84B")
+                               font=("Segoe UI", 8, "bold"), fill="#FFD48A")
         if self.fecha == hoy:  # línea de la hora actual
             ahora = datetime.now().hour * 60 + datetime.now().minute
             if abre <= ahora <= cierra:
                 x = (ahora - abre) / PASO_AGENDA * paso
-                lienzo.create_line(x, 12, x, abajo + 2, fill="#F97066", width=2)
+                lienzo.create_line(x, 12, x, abajo + 2, fill="#5A1424", width=6)  # resplandor
+                lienzo.create_line(x, 12, x, abajo + 2, fill=ROJO, width=2)
+                lienzo.create_oval(x - 4, 8, x + 4, 16, fill=ROJO, outline="")
         # Cuántos espacios quedan para cada duración.
         partes = []
         for etiqueta, minutos in (("Consulta 50'", 50), ("30'", 30), ("15'", 15)):

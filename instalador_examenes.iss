@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\ExamenesVet"
 #endif
-#define Version "1.0.1"
+#define Version "1.1.0"
 
 [Setup]
 AppId={{9B3D27A1-5C8E-4F61-A2D4-7E19C0B84F55}

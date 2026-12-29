@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -2198,6 +2198,8 @@ class App:
         self.examenes_nube: dict[str, dict] = {}
         self.servidor_examenes: rx.Servidor | None = None
         self.iniciar_servidor_examenes()
+        self._examenes_hoy: tuple = ()
+        self.raiz.after(60_000, self.vigilar_examenes)
         self._entrada_suave()
         for clave in [c for c in self.recepcion.estado if c not in self.chats]:
             self.recepcion.cerrar(clave)
@@ -3312,6 +3314,21 @@ class App:
         partes = ([f"{hoy} por leer hoy"] if hoy else []) + ([f"{despues} en camino"] if despues else [])
         boton.configure(text="🧪  Exámenes" + (f" · {' · '.join(partes)}" if partes else " pendientes"),
                         fg_color="#B42318" if hoy else "#0E7490", hover_color="#912018" if hoy else "#155E75")
+
+    def vigilar_examenes(self):
+        """Cada minuto: si se cumplieron las 7 horas de una muestra sin recoger (o cambió el día), se actualizan el
+        botón y la lista de exámenes."""
+        try:
+            if self.servidor_examenes is not None:
+                hoy = tuple(k for k, _e in rx.por_leer_hoy(self.examenes_nube)) + (datetime.now().date().isoformat(),)
+                if hoy != self._examenes_hoy:
+                    self._examenes_hoy = hoy
+                    self.pintar_boton_examenes()
+                    ventana = getattr(self, "ventana_examenes", None)
+                    if ventana is not None and ventana.winfo_exists():
+                        ventana.pintar()
+        finally:
+            self.raiz.after(60_000, self.vigilar_examenes)
 
     def abrir_examenes(self):
         ventana = getattr(self, "ventana_examenes", None)
@@ -4721,6 +4738,11 @@ class DialogoExamenes(ctk.CTkToplevel):
             self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
             self.campos[clave].pack(fill="x", padx=18)
         self.campos["fecha"].insert(0, datetime.now().strftime("%d/%m/%Y"))
+        self.sin_recoger = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(izquierda, text=f"⏳ Aún no se lo lleva el laboratorio\n(recordar en {rx.HORAS_LABORATORIO} horas)",
+                        variable=self.sin_recoger, command=self.aviso_recordar, font=fuente(12), text_color=TEXTO,
+                        fg_color="#FF8A3D", hover_color="#E8732A", border_color=NEON_SUAVE).pack(
+            anchor="w", padx=18, pady=(12, 0))
         self.recordar = ctk.CTkLabel(izquierda, text="", font=fuente(11), text_color=ACENTO, wraplength=290,
                                      justify="left")
         self.recordar.pack(anchor="w", padx=18, pady=(8, 0))
@@ -4737,6 +4759,10 @@ class DialogoExamenes(ctk.CTkToplevel):
     def aviso_recordar(self):
         examen = self.examen.get().strip()
         dias = rx.dias_para_recordar(examen)
+        if self.sin_recoger.get():
+            self.recordar.configure(text=f"🔔 Se recordará a los doctores en {rx.HORAS_LABORATORIO} horas; si sigue sin "
+                                         "reportarse, mañana sale como PRIORITARIO.")
+            return
         self.recordar.configure(text=(f"🔔 Se recordará a los doctores {'a los 10 días' if dias == 10 else 'al día siguiente'}"
                                       if examen else ""))
 
@@ -4755,8 +4781,12 @@ class DialogoExamenes(ctk.CTkToplevel):
         servidor = self.app.servidor_examenes
         if servidor is None:
             return
-        servidor.agregar(rx.nuevo_examen(paciente, examen, fecha, "Recepción", self.campos["propietario"].get(),
-                                         self.campos["nota"].get()))
+        nuevo = rx.nuevo_examen(paciente, examen, fecha, "Recepción", self.campos["propietario"].get(),
+                                self.campos["nota"].get())
+        if self.sin_recoger.get():
+            rx.marcar_sin_recoger(nuevo)
+        servidor.agregar(nuevo)
+        self.sin_recoger.set(False)
         self.error.configure(text="")
         for clave in ("paciente", "propietario", "nota"):
             self.campos[clave].delete(0, "end")
@@ -4773,6 +4803,10 @@ class DialogoExamenes(ctk.CTkToplevel):
         if self.app.servidor_examenes is not None:
             self.app.servidor_examenes.marcar_leido(k, "Recepción")
 
+    def marcar_recogido(self, k: str):
+        if self.app.servidor_examenes is not None:
+            self.app.servidor_examenes.marcar_recogido(k, "Recepción")
+
     def pintar(self):
         for w in self.lista.winfo_children():
             w.destroy()
@@ -4787,10 +4821,18 @@ class DialogoExamenes(ctk.CTkToplevel):
                 tarjeta = ctk.CTkFrame(self.lista, fg_color=PANEL_2, corner_radius=12, border_width=1,
                                        border_color=NEON_SUAVE)
                 tarjeta.pack(fill="x", padx=4, pady=3)
+                urgente = rx.prioritario(e)
+                if urgente:
+                    tarjeta.configure(border_color="#F5476A")
                 if e.get("estado") != "leido":  # (antes que el texto, para que siempre tenga su espacio)
                     ctk.CTkButton(tarjeta, text="🗑", width=34, height=30, corner_radius=15, fg_color="transparent",
                                   hover_color=PANEL, text_color=TEXTO_SUAVE,
                                   command=lambda k=k, e=e: self.borrar(k, e)).pack(side="right", padx=8)
+                if rx.sin_recoger(e):
+                    ctk.CTkButton(tarjeta, text="🚚 Ya lo recogió", width=120, height=30, corner_radius=15,
+                                  fg_color="#3A2416", hover_color="#4D2F1B", text_color="#FF8A3D", border_width=1,
+                                  border_color="#FF8A3D", font=fuente(12, "bold"),
+                                  command=lambda k=k: self.marcar_recogido(k)).pack(side="right", padx=(8, 0))
                 texto = ctk.CTkFrame(tarjeta, fg_color="transparent")
                 texto.pack(side="left", fill="x", expand=True, padx=14, pady=8)
                 ctk.CTkLabel(texto, text=f"{e.get('paciente', '')}  ·  {e.get('examen', '')}", font=fuente(14, "bold"),
@@ -4802,6 +4844,10 @@ class DialogoExamenes(ctk.CTkToplevel):
                                f"{rx.fecha_corta(e.get('recordar', ''))} · registró {e.get('creado_por', '')}")
                     if e.get("origen") == "whatsapp":
                         detalle = f"📱 Pedido por WhatsApp · {e.get('nota', '')}"
+                    if rx.sin_recoger(e):
+                        detalle = (("⚠ PRIORITARIO · " if urgente else "") + "⏳ El laboratorio aún no se lo lleva · "
+                                   f"recordatorio {rx.hora_corta(e.get('aviso_laboratorio', 0))} · "
+                                   f"registró {e.get('creado_por', '')}")
                 if e.get("propietario"):
                     detalle = f"Propietario: {e['propietario']} · " + detalle
                 ctk.CTkLabel(texto, text=detalle, font=fuente(11), text_color=TEXTO_SUAVE, anchor="w",

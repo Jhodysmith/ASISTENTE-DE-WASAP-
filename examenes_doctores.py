@@ -22,16 +22,17 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
 CACHE = DATOS / "examenes.json"  # última lista recibida: la alerta sale aunque no haya internet al encender
 CARPETA = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
-FONDO, PANEL, PANEL_2 = "#050B16", "#0A1626", "#10233A"
-TEXTO, SUAVE, BORDE = "#EAF2FF", "#8CA2BC", "#1F3A5A"
-ACENTO, VERDE, AMBAR, ROJO = "#22C3EE", "#12B886", "#F5A524", "#F04461"
+FONDO, PANEL, PANEL_2, PANEL_3 = "#070C18", "#0E1729", "#142037", "#1A2945"
+TEXTO, SUAVE, BORDE = "#EEF3FF", "#8FA3C0", "#22324F"
+ACENTO, VIOLETA, VERDE, AMBAR, ROJO, NARANJA = "#38D6F5", "#8B7CF6", "#10C98F", "#F7B23B", "#F5476A", "#FF8A3D"
+TEAL = "#4FD1A5"
 REAPARECER_MIN = 15  # la alerta reducida vuelve a abrirse sola a los 15 minutos
 
 
@@ -88,6 +89,79 @@ def cuando_recordar(examen: str) -> str:
     return "a los 10 días (resultado demorado)" if nx.dias_para_recordar(examen) == 10 else "al día siguiente (máx. 24 h)"
 
 
+# ---------------------------------------------------------------- estilo
+
+def mezclar(c1: str, c2: str, t: float) -> str:
+    """Color entre c1 (t=0) y c2 (t=1)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def color_examen(examen: str) -> str:
+    n = nx.normalizar(examen)
+    if "ecograf" in n:
+        return VIOLETA
+    if nx.dias_para_recordar(examen) == 10:
+        return AMBAR
+    if "lectura" in n or "informe" in n or "resultado" in n:
+        return ACENTO
+    return TEAL
+
+
+def chip(padre, texto: str, color: str, fondo: str = PANEL) -> ctk.CTkLabel:
+    return ctk.CTkLabel(padre, text=texto, font=fuente(11, "bold"), text_color=color, height=22, corner_radius=11,
+                        fg_color=mezclar(fondo, color, 0.18))
+
+
+def boton(padre, texto: str, color: str, comando, solido: bool = True, alto: int = 40, **extra) -> ctk.CTkButton:
+    """Botón redondeado: sólido (color de fondo) o suave (fondo tenue y borde del color)."""
+    if solido:
+        estilo = dict(fg_color=color, hover_color=mezclar(color, "#FFFFFF", 0.18),
+                      text_color="#06101F" if color in (ACENTO, VERDE, AMBAR, TEAL, NARANJA) else "white")
+    else:
+        estilo = dict(fg_color=mezclar(PANEL, color, 0.12), hover_color=mezclar(PANEL, color, 0.26), text_color=color,
+                      border_width=1, border_color=mezclar(PANEL, color, 0.55))
+    estilo.update(extra)
+    return ctk.CTkButton(padre, text=texto, height=alto, corner_radius=alto // 2, font=fuente(13, "bold"),
+                         command=comando, **estilo)
+
+
+class Degradado(tk.Canvas):
+    """Franja con degradado horizontal (y texto opcional encima), se redibuja al cambiar de tamaño."""
+
+    def __init__(self, padre, colores: tuple[str, str], alto: int, titulo: str = "", subtitulo: str = "",
+                 fondo: str = FONDO):
+        super().__init__(padre, height=alto, highlightthickness=0, bd=0, bg=fondo)
+        self.colores, self.titulo, self.subtitulo = colores, titulo, subtitulo
+        self.bind("<Configure>", lambda _e: self.dibujar())
+
+    def textos(self, titulo: str, subtitulo: str = ""):
+        self.titulo, self.subtitulo = titulo, subtitulo
+        self.dibujar()
+
+    def dibujar(self):
+        self.delete("all")
+        ancho, alto = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+        pasos = 64
+        for i in range(pasos):
+            x0, x1 = ancho * i / pasos, ancho * (i + 1) / pasos + 1
+            self.create_rectangle(x0, 0, x1, alto, outline="", fill=mezclar(*self.colores, i / (pasos - 1)))
+        if self.titulo:
+            self.create_text(22, alto / 2 - (10 if self.subtitulo else 0), text=self.titulo, anchor="w",
+                             fill="white", font=("Segoe UI Semibold", 17))
+        if self.subtitulo:
+            self.create_text(22, alto / 2 + 15, text=self.subtitulo, anchor="w", fill="#F3E8FF",
+                             font=("Segoe UI", 10))
+
+
+def vacio(padre, icono: str, texto: str):
+    marco = ctk.CTkFrame(padre, fg_color="transparent")
+    marco.pack(fill="x", pady=26)
+    ctk.CTkLabel(marco, text=icono, font=fuente(34)).pack()
+    ctk.CTkLabel(marco, text=texto, font=fuente(13), text_color=SUAVE).pack(pady=(4, 0))
+
+
 # ---------------------------------------------------------------- Conectar
 
 class Conectar(ctk.CTkFrame):
@@ -96,28 +170,33 @@ class Conectar(ctk.CTkFrame):
     def __init__(self, app: "App"):
         super().__init__(app.raiz, fg_color=FONDO)
         self.app = app
-        ctk.CTkLabel(self, text="🧪", font=fuente(46)).pack(pady=(36, 4))
-        ctk.CTkLabel(self, text="Conectar con el asistente", font=fuente(20, "bold"), text_color=TEXTO).pack()
-        ctk.CTkLabel(self, text="En el asistente principal abra ⚙ Configuración › 🩺 Conectar doctores\n"
-                                "y escriba aquí el código que aparece.", font=fuente(12), text_color=SUAVE,
-                     justify="center").pack(pady=(6, 22))
-        caja = dict(height=44, corner_radius=12, fg_color=PANEL, border_color=BORDE, text_color=TEXTO)
-        ctk.CTkLabel(self, text="Código de conexión", font=fuente(12, "bold"), text_color=SUAVE).pack(anchor="w", padx=40)
-        self.codigo = ctk.CTkEntry(self, placeholder_text="Ej. K7P2-Q9XM", font=fuente(18, "bold"), justify="center",
+        Degradado(self, (ACENTO, VIOLETA), 5).pack(fill="x")
+        tarjeta = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=22, border_width=1, border_color=BORDE)
+        tarjeta.pack(fill="both", expand=True, padx=22, pady=22)
+        ctk.CTkLabel(tarjeta, text="🧪", font=fuente(34), width=74, height=74, corner_radius=22,
+                     fg_color=mezclar(PANEL, ACENTO, 0.2)).pack(pady=(30, 10))
+        ctk.CTkLabel(tarjeta, text="Exámenes Vet", font=fuente(22, "bold"), text_color=TEXTO).pack()
+        ctk.CTkLabel(tarjeta, text="En el asistente principal abra ⚙ Configuración › 🩺 Conectar doctores\n"
+                                   "y escriba aquí el código que aparece.", font=fuente(12), text_color=SUAVE,
+                     justify="center").pack(pady=(6, 20))
+        caja = dict(height=46, corner_radius=14, fg_color=PANEL_2, border_color=BORDE, border_width=1,
+                    text_color=TEXTO)
+        ctk.CTkLabel(tarjeta, text="CÓDIGO DE CONEXIÓN", font=fuente(11, "bold"), text_color=SUAVE).pack(
+            anchor="w", padx=30)
+        self.codigo = ctk.CTkEntry(tarjeta, placeholder_text="K7P2-Q9XM", font=fuente(20, "bold"), justify="center",
                                    **caja)
-        self.codigo.pack(fill="x", padx=40, pady=(4, 14))
-        ctk.CTkLabel(self, text="Su nombre (así verán quién leyó cada examen)", font=fuente(12, "bold"),
-                     text_color=SUAVE).pack(anchor="w", padx=40)
-        self.nombre = ctk.CTkEntry(self, placeholder_text="Ej. Dra. Ana Gómez", font=fuente(14), **caja)
-        self.nombre.pack(fill="x", padx=40, pady=(4, 8))
-        self.etiqueta_direccion = ctk.CTkLabel(self, text="Dirección del PC del asistente (solo si no lo encuentra solo)",
-                                               font=fuente(12, "bold"), text_color=SUAVE)
-        self.direccion = ctk.CTkEntry(self, placeholder_text="Ej. 192.168.1.20:47820", font=fuente(14), **caja)
-        self.error = ctk.CTkLabel(self, text="", font=fuente(12), text_color=ROJO, wraplength=320)
+        self.codigo.pack(fill="x", padx=30, pady=(4, 14))
+        ctk.CTkLabel(tarjeta, text="SU NOMBRE (así verán quién leyó cada examen)", font=fuente(11, "bold"),
+                     text_color=SUAVE).pack(anchor="w", padx=30)
+        self.nombre = ctk.CTkEntry(tarjeta, placeholder_text="Ej. Dra. Ana Gómez", font=fuente(14), **caja)
+        self.nombre.pack(fill="x", padx=30, pady=(4, 8))
+        self.etiqueta_direccion = ctk.CTkLabel(tarjeta, text="DIRECCIÓN DEL PC DEL ASISTENTE (solo si no lo encuentra)",
+                                               font=fuente(11, "bold"), text_color=SUAVE)
+        self.direccion = ctk.CTkEntry(tarjeta, placeholder_text="Ej. 192.168.1.20:47820", font=fuente(14), **caja)
+        self.error = ctk.CTkLabel(tarjeta, text="", font=fuente(12), text_color=ROJO, wraplength=320)
         self.error.pack(pady=4)
-        self.boton = ctk.CTkButton(self, text="Conectar", height=46, corner_radius=23, font=fuente(15, "bold"),
-                                   fg_color=ACENTO, hover_color="#0EA5C9", text_color="#04121F", command=self.conectar)
-        self.boton.pack(fill="x", padx=40, pady=(6, 0))
+        self.boton = boton(tarjeta, "Conectar  →", ACENTO, self.conectar, alto=48)
+        self.boton.pack(fill="x", padx=30, pady=(6, 26))
         self.codigo.bind("<Return>", lambda _e: self.nombre.focus())
         self.nombre.bind("<Return>", lambda _e: self.conectar())
         self.codigo.focus()
@@ -150,122 +229,271 @@ class Conectar(ctk.CTkFrame):
         threading.Thread(target=probar, daemon=True).start()
 
     def resultado(self, error: str):
-        self.boton.configure(state="normal", text="Conectar")
+        self.boton.configure(state="normal", text="Conectar  →")
         self.error.configure(text=error)
         if error and not self.direccion.winfo_ismapped():  # por si la red no deja buscarlo: se puede escribir
-            self.etiqueta_direccion.pack(anchor="w", padx=40, before=self.error)
-            self.direccion.pack(fill="x", padx=40, pady=(4, 4), before=self.error)
+            self.etiqueta_direccion.pack(anchor="w", padx=30, before=self.error)
+            self.direccion.pack(fill="x", padx=30, pady=(4, 4), before=self.error)
 
 
 # ---------------------------------------------------------------- Formulario
 
 class Formulario(ctk.CTkToplevel):
-    """Cargar un examen pendiente o un reporte de ecografía."""
+    """Cargar un examen pendiente o un reporte de ecografía. El botón para guardar va fijo abajo: siempre se ve,
+    aunque la pantalla sea pequeña o Windows tenga el texto ampliado."""
 
     def __init__(self, app: "App", ecografia: bool = False):
         super().__init__(app.raiz, fg_color=FONDO)
         self.app = app
+        color = VIOLETA if ecografia else ACENTO
         self.title("Reporte de ecografía" if ecografia else "Cargar examen pendiente")
-        self.geometry("420x560")
-        self.resizable(False, False)
+        alto = min(700, self.winfo_screenheight() - 120)
+        self.geometry(f"470x{alto}")
+        self.minsize(420, 420)
         self.transient(app.raiz)
         self.after(150, self.grab_set)
         self.after(200, lambda: self.iconbitmap(str(CARPETA / "icono.ico")) if (CARPETA / "icono.ico").exists() else None)
-        ctk.CTkLabel(self, text=("🩻  Reporte de ecografía" if ecografia else "🧪  Examen pendiente"),
-                     font=fuente(19, "bold"), text_color=TEXTO).pack(anchor="w", padx=26, pady=(22, 2))
-        ctk.CTkLabel(self, text="Les llegará a todos los doctores conectados y se recordará el día de leerlo.",
-                     font=fuente(12), text_color=SUAVE, wraplength=370, justify="left").pack(anchor="w", padx=26)
-        caja = dict(height=40, corner_radius=10, fg_color=PANEL, border_color=BORDE, text_color=TEXTO, font=fuente(14))
+        Degradado(self, (color, mezclar(color, FONDO, 0.55)), 78,
+                  "🔍  Reporte de ecografía" if ecografia else "🧪  Nuevo examen pendiente",
+                  "Les llega a todos los doctores conectados y se recuerda solo.").pack(fill="x")
+
+        # Pie fijo (se empaca antes que el cuerpo para que nunca quede fuera de la ventana)
+        pie = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0, border_width=0)
+        pie.pack(side="bottom", fill="x")
+        fila = ctk.CTkFrame(pie, fg_color="transparent")
+        fila.pack(side="bottom", fill="x", padx=22, pady=(12, 16))
+        self.error = ctk.CTkLabel(pie, text="", font=fuente(12), text_color=ROJO, wraplength=400, justify="left")
+        self.boton = boton(fila, "✔  Guardar y avisar", color, self.guardar, alto=48)
+        self.boton.pack(side="right", fill="x", expand=True, padx=(10, 0))
+        boton(fila, "Cancelar", SUAVE, self.destroy, solido=False, alto=48, width=110).pack(side="left")
+
+        cuerpo = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        cuerpo.pack(fill="both", expand=True, padx=8, pady=(6, 0))
+        caja = dict(height=44, corner_radius=12, fg_color=PANEL_2, border_color=BORDE, border_width=1,
+                    text_color=TEXTO, font=fuente(14))
         self.campos: dict[str, ctk.CTkEntry] = {}
 
-        def campo(clave, etiqueta, ayuda=""):
-            ctk.CTkLabel(self, text=etiqueta, font=fuente(12, "bold"), text_color=SUAVE).pack(anchor="w", padx=26,
-                                                                                               pady=(12, 2))
-            e = ctk.CTkEntry(self, placeholder_text=ayuda, **caja)
-            e.pack(fill="x", padx=26)
+        def etiqueta(texto):
+            ctk.CTkLabel(cuerpo, text=texto, font=fuente(11, "bold"), text_color=SUAVE).pack(anchor="w", padx=14,
+                                                                                              pady=(14, 4))
+
+        def campo(clave, texto, ayuda=""):
+            etiqueta(texto)
+            e = ctk.CTkEntry(cuerpo, placeholder_text=ayuda, **caja)
+            e.pack(fill="x", padx=14)
+            e.bind("<Return>", lambda _e: self.guardar())
             self.campos[clave] = e
             return e
 
-        campo("paciente", "Nombre del paciente (mascota) *", "Ej. Luna").focus()
-        campo("propietario", "Propietario", "Opcional")
-        ctk.CTkLabel(self, text="Examen *", font=fuente(12, "bold"), text_color=SUAVE).pack(anchor="w", padx=26,
-                                                                                         pady=(12, 2))
-        self.examen = ctk.CTkComboBox(self, values=nx.TIPOS_EXAMEN, command=lambda _v: self.actualizar_aviso(),
-                                      height=40, corner_radius=10, fg_color=PANEL, border_color=BORDE,
-                                      button_color=BORDE, text_color=TEXTO, font=fuente(14),
-                                      dropdown_fg_color=PANEL, dropdown_text_color=TEXTO)
-        self.examen.pack(fill="x", padx=26)
-        self.examen.set("Ecografía" if ecografia else "")
-        self.examen.bind("<KeyRelease>", lambda _e: self.actualizar_aviso())
-        campo("fecha", "Fecha de la muestra / del estudio", "dd/mm/aaaa").insert(0, date.today().strftime("%d/%m/%Y"))
-        campo("nota", "Nota", "Opcional")
-        self.aviso = ctk.CTkLabel(self, text="", font=fuente(12), text_color=ACENTO, wraplength=370, justify="left")
-        self.aviso.pack(anchor="w", padx=26, pady=(10, 0))
-        self.error = ctk.CTkLabel(self, text="", font=fuente(12), text_color=ROJO)
-        self.error.pack(anchor="w", padx=26)
-        self.boton = ctk.CTkButton(self, text="Guardar y avisar", height=44, corner_radius=22, font=fuente(15, "bold"),
-                                   fg_color=ACENTO, hover_color="#0EA5C9", text_color="#04121F", command=self.guardar)
-        self.boton.pack(fill="x", padx=26, pady=(8, 18))
+        campo("paciente", "PACIENTE (MASCOTA) *", "Ej. Luna").focus()
+        campo("propietario", "PROPIETARIO", "Opcional")
+
+        etiqueta("EXAMEN *")
+        self.examen = ctk.StringVar(value="Ecografía" if ecografia else "")
+        rejilla = ctk.CTkFrame(cuerpo, fg_color="transparent")
+        rejilla.pack(fill="x", padx=10)
+        self.chips: dict[str, ctk.CTkButton] = {}
+        for i, tipo in enumerate(nx.TIPOS_EXAMEN):
+            b = ctk.CTkButton(rejilla, text=tipo, height=34, corner_radius=17, font=fuente(11, "bold"), width=60,
+                              command=lambda t=tipo: self.elegir(t))
+            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
+            self.chips[tipo] = b
+        for c in range(3):
+            rejilla.grid_columnconfigure(c, weight=1, uniform="tipos")
+        self.otro = ctk.CTkEntry(cuerpo, placeholder_text="¿Cuál examen? (ej. PCR, Uroanálisis)", **caja)
+        self.otro.bind("<KeyRelease>", lambda _e: self.actualizar_aviso())
+        self.otro.bind("<Return>", lambda _e: self.guardar())
+        self.ancla_otro = ctk.CTkFrame(cuerpo, fg_color="transparent", height=1)
+        self.ancla_otro.pack(fill="x")
+
+        etiqueta("FECHA DE LA MUESTRA / DEL ESTUDIO")
+        fila_fecha = ctk.CTkFrame(cuerpo, fg_color="transparent")
+        fila_fecha.pack(fill="x", padx=14)
+        self.campos["fecha"] = ctk.CTkEntry(fila_fecha, placeholder_text="dd/mm/aaaa", **caja)
+        self.campos["fecha"].pack(side="left", fill="x", expand=True)
+        self.campos["fecha"].insert(0, date.today().strftime("%d/%m/%Y"))
+        for texto, dias in (("Ayer", 1), ("Hoy", 0)):
+            boton(fila_fecha, texto, ACENTO, lambda d=dias: self.poner_fecha(d), solido=False, alto=44,
+                  width=64).pack(side="right", padx=(8, 0))
+        campo("nota", "NOTA", "Opcional")
+
+        # Aún no lo recoge el laboratorio
+        lab = ctk.CTkFrame(cuerpo, fg_color=mezclar(PANEL, NARANJA, 0.08), corner_radius=14, border_width=1,
+                           border_color=mezclar(PANEL, NARANJA, 0.4))
+        lab.pack(fill="x", padx=14, pady=(18, 4))
+        self.sin_recoger = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(lab, text="⏳  Aún no se lo lleva el laboratorio", variable=self.sin_recoger,
+                      command=self.actualizar_aviso, font=fuente(13, "bold"), text_color=TEXTO,
+                      progress_color=NARANJA, button_color="white", button_hover_color="#FFE3CF",
+                      fg_color=PANEL_3).pack(anchor="w", padx=14, pady=(12, 2))
+        self.texto_lab = ctk.CTkLabel(lab, text="", font=fuente(11), text_color=mezclar(NARANJA, TEXTO, 0.35),
+                                      wraplength=360, justify="left")
+        self.texto_lab.pack(anchor="w", padx=14, pady=(0, 12))
+
+        self.aviso = ctk.CTkLabel(cuerpo, text="", font=fuente(12, "bold"), text_color=ACENTO, wraplength=380,
+                                  justify="left")
+        self.aviso.pack(anchor="w", padx=14, pady=(12, 10))
+        self.elegir(self.examen.get())
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+    def elegir(self, tipo: str):
+        self.examen.set(tipo)
+        for t, b in self.chips.items():
+            activo = t == tipo
+            color = color_examen(t)
+            b.configure(fg_color=color if activo else PANEL_2, text_color="#06101F" if activo else TEXTO,
+                        hover_color=mezclar(color, "#FFFFFF", 0.15) if activo else PANEL_3,
+                        border_width=1, border_color=color if activo else BORDE)
+        if tipo == "Otro":
+            self.otro.pack(fill="x", padx=14, pady=(6, 0), after=self.ancla_otro)
+            self.otro.focus()
+        else:
+            self.otro.pack_forget()
         self.actualizar_aviso()
 
+    def poner_fecha(self, dias: int):
+        from datetime import timedelta
+        self.campos["fecha"].delete(0, "end")
+        self.campos["fecha"].insert(0, (date.today() - timedelta(days=dias)).strftime("%d/%m/%Y"))
+
+    def nombre_examen(self) -> str:
+        tipo = self.examen.get().strip()
+        return (self.otro.get().strip() or "") if tipo == "Otro" else tipo
+
     def actualizar_aviso(self):
-        examen = self.examen.get().strip()
-        self.aviso.configure(text=f"🔔 Se recordará {cuando_recordar(examen)}." if examen else "")
+        from datetime import timedelta
+        examen = self.nombre_examen()
+        hora = (datetime.now() + timedelta(hours=nx.HORAS_LABORATORIO)).strftime("%I:%M %p").lstrip("0")
+        hora = hora.replace("AM", "a. m.").replace("PM", "p. m.")
+        if self.sin_recoger.get():
+            self.texto_lab.configure(text=f"Le recordamos en {nx.HORAS_LABORATORIO} horas (hoy a las {hora}). Si para "
+                                          "entonces no se ha reportado, mañana aparece como ⚠ PRIORITARIO.")
+            self.aviso.configure(text="🔔 Cuando el laboratorio se lo lleve, toque «🚚 Ya lo recogió» y se "
+                                      f"recordará {cuando_recordar(examen)}." if examen else "")
+        else:
+            self.texto_lab.configure(text="Actívelo si la muestra sigue en la clínica: le recordamos en "
+                                          f"{nx.HORAS_LABORATORIO} horas.")
+            self.aviso.configure(text=f"🔔 Se recordará {cuando_recordar(examen)}." if examen else "")
 
     def guardar(self):
-        paciente, examen = self.campos["paciente"].get().strip(), self.examen.get().strip()
+        paciente, examen = self.campos["paciente"].get().strip(), self.nombre_examen()
         fecha = leer_fecha(self.campos["fecha"].get())
         if not paciente or not examen:
-            self.error.configure(text="Escriba el paciente y el examen.")
+            self.mostrar_error("Escriba el paciente y elija el examen.")
             return
         if not fecha:
-            self.error.configure(text="La fecha debe ser como 28/12/2026.")
+            self.mostrar_error("La fecha debe ser como 28/12/2026.")
             return
         self.boton.configure(state="disabled", text="Guardando…")
+        self.mostrar_error("")
         datos = (paciente, examen, fecha, self.app.autor, self.campos["propietario"].get(), self.campos["nota"].get())
+        sin_recoger = bool(self.sin_recoger.get())
 
         def subir():
             try:
-                self.app.vigia.cliente().agregar(*datos)
+                self.app.vigia.cliente().agregar(*datos, sin_recoger=sin_recoger)
                 self.app.eventos.put(("guardado", (self, "")))
             except nx.ErrorRed as e:
                 self.app.eventos.put(("guardado", (self, str(e))))
+            except AttributeError:  # (sin conexión todavía)
+                self.app.eventos.put(("guardado", (self, "Aún no hay conexión con el asistente.")))
 
         threading.Thread(target=subir, daemon=True).start()
 
+    def mostrar_error(self, texto: str):
+        self.error.configure(text=texto)
+        if texto:
+            self.error.pack(anchor="w", padx=22, pady=(10, 0))
+        else:
+            self.error.pack_forget()
+
     def terminado(self, error: str):
         if error:
-            self.boton.configure(state="normal", text="Guardar y avisar")
-            self.error.configure(text=error)
+            self.boton.configure(state="normal", text="✔  Guardar y avisar")
+            self.mostrar_error(error)
             return
         self.destroy()
 
 
-# ---------------------------------------------------------------- Alerta y avisos
+# ---------------------------------------------------------------- Tarjetas, alerta y avisos
 
-def fila_examen(padre, e: dict, boton=None, detalle: str = "") -> ctk.CTkFrame:
-    tarjeta = ctk.CTkFrame(padre, fg_color=PANEL, corner_radius=14, border_width=1, border_color=BORDE)
-    tarjeta.pack(fill="x", padx=4, pady=4)
-    if boton:  # (antes que el texto, para que siempre tenga su espacio)
-        boton(tarjeta).pack(side="right", padx=12)
-    izquierda = ctk.CTkFrame(tarjeta, fg_color="transparent")
-    izquierda.pack(side="left", fill="both", expand=True, padx=14, pady=10)
-    ctk.CTkLabel(izquierda, text=e.get("paciente", "?"), font=fuente(15, "bold"), text_color=TEXTO,
-                 anchor="w").pack(fill="x")
-    examen = e.get("examen", "")
-    color = AMBAR if nx.dias_para_recordar(examen) == 10 else ACENTO
-    ctk.CTkLabel(izquierda, text=examen, font=fuente(13, "bold"), text_color=color, anchor="w").pack(fill="x")
+def detalle_examen(e: dict) -> str:
     lineas = []
     if e.get("propietario"):
         lineas.append(f"Propietario: {e['propietario']}")
-    if e.get("origen") == "whatsapp" and not detalle:
-        detalle = "📱 Pedido por el cliente por WhatsApp"
-    lineas.append(detalle or f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró {e.get('creado_por', '')}")
+    if nx.sin_recoger(e):
+        aviso = int(e.get("aviso_laboratorio", 0))
+        cuando = "ya" if nx.ahora_ms() >= aviso else nx.hora_corta(aviso)
+        lineas.append(f"⏳ El laboratorio aún no se lo lleva · recordatorio {cuando}")
+    elif e.get("origen") == "whatsapp":
+        lineas.append("📱 Pedido por el cliente por WhatsApp")
+    else:
+        lineas.append(f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró {e.get('creado_por', '')}")
     if e.get("nota"):
         lineas.append(f"Nota: {e['nota']}")
-    ctk.CTkLabel(izquierda, text="\n".join(lineas), font=fuente(11), text_color=SUAVE, anchor="w", justify="left",
-                 wraplength=260).pack(fill="x")
-    return tarjeta
+    return "\n".join(lineas)
+
+
+def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande: bool = False) -> ctk.CTkFrame:
+    """modo: 'hoy' (botones Leído / Ya lo recogió), 'proximo' o 'leido' (solo información)."""
+    examen = e.get("examen", "")
+    urgente = nx.prioritario(e)
+    color = ROJO if urgente else (NARANJA if nx.sin_recoger(e) else color_examen(examen))
+    fondo = mezclar(PANEL, ROJO, 0.08) if urgente else PANEL
+    borde = mezclar(PANEL, color, 0.55 if urgente else 0.28)
+    t = ctk.CTkFrame(padre, fg_color=fondo, corner_radius=16, border_width=1, border_color=borde)
+    t.pack(fill="x", padx=4, pady=5)
+    ctk.CTkFrame(t, fg_color=color, width=5, height=10, corner_radius=3).pack(side="left", fill="y", padx=(8, 0),
+                                                                             pady=12)
+    if modo == "hoy":  # (los botones antes que el texto, para que siempre tengan su espacio)
+        lado = ctk.CTkFrame(t, fg_color="transparent")
+        lado.pack(side="right", padx=12, pady=10)
+        ancho = 118 if grande else 104
+        boton(lado, "✔  Leído", VERDE, lambda: app.marcar_leido(k), alto=36, width=ancho).pack(fill="x")
+        if nx.sin_recoger(e):
+            boton(lado, "🚚  Ya lo recogió", NARANJA, lambda: app.marcar_recogido(k), solido=False, alto=34,
+                  width=ancho).pack(fill="x", pady=(6, 0))
+    elif modo == "proximo" and nx.sin_recoger(e):
+        boton(t, "🚚  Ya lo recogió", NARANJA, lambda: app.marcar_recogido(k), solido=False, alto=34,
+              width=118).pack(side="right", padx=12)
+    inicial = (e.get("paciente", "?").strip()[:1] or "?").upper()
+    ctk.CTkLabel(t, text=inicial, width=42, height=42, corner_radius=21, font=fuente(16, "bold"),
+                 fg_color=mezclar(PANEL, color, 0.25), text_color=color).pack(side="left", padx=(10, 4), pady=12,
+                                                                               anchor="n")
+    centro = ctk.CTkFrame(t, fg_color="transparent")
+    centro.pack(side="left", fill="both", expand=True, padx=(6, 6), pady=10)
+    ctk.CTkLabel(centro, text=e.get("paciente", "?"), font=fuente(16 if grande else 15, "bold"), text_color=TEXTO,
+                 anchor="w").pack(fill="x")
+    chips = ctk.CTkFrame(centro, fg_color="transparent")
+    chips.pack(fill="x", pady=(2, 4))
+    if urgente:
+        chip(chips, " ⚠ PRIORITARIO ", ROJO, fondo).pack(side="left", padx=(0, 5))
+    chip(chips, f" {examen} ", color_examen(examen), fondo).pack(side="left", padx=(0, 5))
+    if nx.sin_recoger(e) and not urgente:
+        chip(chips, " Sin recoger ", NARANJA, fondo).pack(side="left", padx=(0, 5))
+    elif e.get("origen") == "whatsapp":
+        chip(chips, " 📱 WhatsApp ", ACENTO, fondo).pack(side="left", padx=(0, 5))
+    texto = detalle_examen(e)
+    if modo == "hoy" and not nx.sin_recoger(e):
+        dias = (date.today() - date.fromisoformat(e.get("recordar") or date.today().isoformat())).days
+        if dias > 0:
+            texto += f"\n⚠ Pendiente desde hace {dias} día{'s' if dias != 1 else ''}"
+    elif modo == "proximo" and not nx.sin_recoger(e):
+        texto += f"\n🔔 Se recordará {nx.fecha_corta(e.get('recordar', ''))} ({texto_fecha(e.get('recordar', ''))})"
+    elif modo == "leido":
+        texto = f"✔ Leído por {e.get('leido_por', '')}" + (f" · {e['propietario']}" if e.get("propietario") else "")
+    detalle = ctk.CTkLabel(centro, text=texto, font=fuente(11), text_color=SUAVE, anchor="w", justify="left",
+                           wraplength=200)
+    detalle.pack(fill="x")
+    centro.bind("<Configure>", lambda ev: detalle.configure(wraplength=max(120, ev.width - 8)), add="+")
+
+    def resaltar(activo: bool):
+        if t.winfo_exists():
+            t.configure(border_color=color if activo else borde)
+    for w in (t, centro):
+        w.bind("<Enter>", lambda _e: resaltar(True))
+        w.bind("<Leave>", lambda _e: resaltar(False))
+    return t
 
 
 class Alerta(ctk.CTkToplevel):
@@ -279,22 +507,19 @@ class Alerta(ctk.CTkToplevel):
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", self.reducir)  # la X no la cierra: la reduce
         self.after(200, lambda: self.iconbitmap(str(CARPETA / "icono.ico")) if (CARPETA / "icono.ico").exists() else None)
-        self.minsize(460, 360)
-        ancho, alto = 500, 560
+        self.minsize(480, 380)
+        ancho, alto = 540, min(620, self.winfo_screenheight() - 140)
         x = self.winfo_screenwidth() - ancho - 40
         self.geometry(f"{ancho}x{alto}+{max(0, x)}+60")
-        cabecera = ctk.CTkFrame(self, fg_color="#2A1220", corner_radius=0)
-        cabecera.pack(fill="x")
-        self.titulo = ctk.CTkLabel(cabecera, text="", font=fuente(19, "bold"), text_color="#FFD7DF")
-        self.titulo.pack(anchor="w", padx=22, pady=(16, 0))
-        ctk.CTkLabel(cabecera, text="Esta ventana se quita cuando todos los exámenes estén leídos.", font=fuente(12),
-                     text_color="#F2A7B6").pack(anchor="w", padx=22, pady=(2, 14))
+        self.cabecera = Degradado(self, (ROJO, VIOLETA), 86)
+        self.cabecera.pack(fill="x")
+        pie = ctk.CTkFrame(self, fg_color="transparent")
+        pie.pack(side="bottom", fill="x", padx=16, pady=(0, 14))
+        boton(pie, f"Reducir ({REAPARECER_MIN} min)", SUAVE, self.reducir, solido=False, alto=38).pack(side="right")
+        self.resumen = ctk.CTkLabel(pie, text="", font=fuente(12), text_color=SUAVE)
+        self.resumen.pack(side="left")
         self.lista = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.lista.pack(fill="both", expand=True, padx=12, pady=10)
-        pie = ctk.CTkFrame(self, fg_color="transparent")
-        pie.pack(fill="x", padx=16, pady=(0, 14))
-        ctk.CTkButton(pie, text=f"Reducir ({REAPARECER_MIN} min)", height=36, corner_radius=18, font=fuente(12),
-                      fg_color=PANEL_2, hover_color=BORDE, text_color=SUAVE, command=self.reducir).pack(side="right")
         self.pastilla: tk.Toplevel | None = None
         self._reabrir = None
         self.pintar()
@@ -303,18 +528,15 @@ class Alerta(ctk.CTkToplevel):
     def pintar(self):
         pendientes = self.app.por_leer
         n = len(pendientes)
-        self.titulo.configure(text=f"🔔  {n} {'exámenes' if n != 1 else 'examen'} por leer hoy")
+        urgentes = sum(1 for _k, e in pendientes if nx.prioritario(e))
+        self.cabecera.textos(f"🔔  {n} {'exámenes' if n != 1 else 'examen'} por atender hoy",
+                             "Esta ventana se quita cuando todos estén leídos.")
+        self.resumen.configure(text=f"⚠ {urgentes} prioritario{'s' if urgentes != 1 else ''}" if urgentes else "",
+                               text_color=ROJO)
         for w in self.lista.winfo_children():
             w.destroy()
         for k, e in pendientes:
-            dias = (date.today() - date.fromisoformat(e.get("recordar", date.today().isoformat()))).days
-            atraso = f" · ⚠ desde hace {dias} día{'s' if dias != 1 else ''}" if dias > 0 else ""
-            origen = ("📱 Pedido por el cliente por WhatsApp" if e.get("origen") == "whatsapp" else
-                      f"Muestra del {texto_fecha(e.get('fecha_muestra', ''))} · registró {e.get('creado_por', '')}")
-            fila_examen(self.lista, e, lambda t, k=k: ctk.CTkButton(
-                t, text="✔  Leído", width=96, height=38, corner_radius=19, font=fuente(13, "bold"), fg_color=VERDE,
-                hover_color="#0E9F74", text_color="white", command=lambda: self.app.marcar_leido(k)),
-                detalle=origen + atraso)
+            tarjeta_examen(self.lista, self.app, k, e, "hoy", grande=True)
         if self.pastilla:
             self.pastilla.texto.configure(text=f"🔔  {n} por leer")
 
@@ -334,9 +556,9 @@ class Alerta(ctk.CTkToplevel):
         p = self.pastilla = tk.Toplevel(self)
         p.overrideredirect(True)
         p.attributes("-topmost", True)
-        p.configure(bg="#2A1220")
-        p.texto = tk.Label(p, text=f"🔔  {len(self.app.por_leer)} por leer", font=("Segoe UI", 12, "bold"),
-                           fg="#FFD7DF", bg="#2A1220", padx=16, pady=10, cursor="hand2")
+        p.configure(bg=ROJO)
+        p.texto = tk.Label(p, text=f"🔔  {len(self.app.por_leer)} por leer", font=("Segoe UI Semibold", 12),
+                           fg="white", bg=ROJO, padx=18, pady=10, cursor="hand2")
         p.texto.pack()
         p.update_idletasks()
         p.geometry(f"+{p.winfo_screenwidth() - p.winfo_reqwidth() - 24}+"
@@ -358,7 +580,7 @@ class Alerta(ctk.CTkToplevel):
 
 
 class Aviso(tk.Toplevel):
-    """Aviso corto abajo a la derecha (examen nuevo registrado, examen leído por otro doctor)."""
+    """Aviso corto abajo a la derecha (examen nuevo, examen leído por otro doctor); aparece con un fundido."""
 
     abiertos: list["Aviso"] = []
 
@@ -366,23 +588,49 @@ class Aviso(tk.Toplevel):
         super().__init__(raiz)
         self.overrideredirect(True)
         self.attributes("-topmost", True)
-        self.configure(bg=color)
+        try:
+            self.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        self.configure(bg=mezclar(PANEL, color, 0.5))
         marco = tk.Frame(self, bg=PANEL)
-        marco.pack(padx=(4, 0), pady=0)
-        tk.Label(marco, text=titulo, font=("Segoe UI", 11, "bold"), fg=color, bg=PANEL, anchor="w").pack(
-            fill="x", padx=14, pady=(10, 0))
-        tk.Label(marco, text=texto, font=("Segoe UI", 11), fg=TEXTO, bg=PANEL, anchor="w", justify="left",
-                 wraplength=300).pack(fill="x", padx=14, pady=(2, 12))
+        marco.pack(padx=1, pady=1)
+        tk.Frame(marco, bg=color, width=5).pack(side="left", fill="y")
+        cuerpo = tk.Frame(marco, bg=PANEL)
+        cuerpo.pack(side="left", fill="both", expand=True)
+        arriba = tk.Frame(cuerpo, bg=PANEL)
+        arriba.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(arriba, text=titulo, font=("Segoe UI Semibold", 11), fg=color, bg=PANEL, anchor="w").pack(
+            side="left")
+        tk.Label(arriba, text="✕", font=("Segoe UI", 10), fg=SUAVE, bg=PANEL, cursor="hand2").pack(side="right")
+        tk.Label(cuerpo, text=texto, font=("Segoe UI", 10), fg=TEXTO, bg=PANEL, anchor="w", justify="left",
+                 wraplength=300).pack(fill="x", padx=14, pady=(3, 12))
         self.update_idletasks()
-        ancho, alto = max(320, self.winfo_reqwidth()), self.winfo_reqheight()
+        ancho, alto = max(340, self.winfo_reqwidth()), self.winfo_reqheight()
         Aviso.abiertos = [a for a in Aviso.abiertos if a.winfo_exists()]
         abajo = self.winfo_screenheight() - 70 - sum(a.winfo_height() + 10 for a in Aviso.abiertos)
         self.geometry(f"{ancho}x{alto}+{self.winfo_screenwidth() - ancho - 24}+{abajo - alto}")
         Aviso.abiertos.append(self)
-        self.bind("<Button-1>", lambda _e: self.destroy())
-        for w in marco.winfo_children():
+
+        def todos(w):
+            yield w
+            for h in w.winfo_children():
+                yield from todos(h)
+        for w in todos(self):
             w.bind("<Button-1>", lambda _e: self.destroy())
+        self.fundido(0.0)
         self.after(segundos * 1000, lambda: self.winfo_exists() and self.destroy())
+
+    def fundido(self, alfa: float):
+        if not self.winfo_exists():
+            return
+        alfa = min(0.97, alfa + 0.12)
+        try:
+            self.attributes("-alpha", alfa)
+        except tk.TclError:
+            return
+        if alfa < 0.97:
+            self.after(16, lambda: self.fundido(alfa))
 
 
 # ---------------------------------------------------------------- Panel
@@ -398,9 +646,10 @@ class App:
         self.alerta: Alerta | None = None
         self.vista = None
         self.estado_texto = ("Conectando…", SUAVE)
+        self._ultimos_por_leer: tuple = ()
         raiz.title(NOMBRE_APP)
-        raiz.geometry("430x640")
-        raiz.minsize(380, 480)
+        raiz.geometry(f"470x{min(760, raiz.winfo_screenheight() - 100)}")
+        raiz.minsize(420, 520)
         raiz.configure(fg_color=FONDO)
         if (CARPETA / "icono.ico").exists():
             raiz.iconbitmap(str(CARPETA / "icono.ico"))
@@ -481,6 +730,11 @@ class App:
                     Aviso(self.raiz, "📱 Solicitud por WhatsApp",
                           f"{e.get('paciente', '')} — {e.get('examen', '')}\nPropietario {e.get('propietario', '')}"
                           + (f" · {e['nota']}" if e.get("nota") else ""), ROJO)
+                elif nx.sin_recoger(e):
+                    Aviso(self.raiz, "⏳ Muestra sin recoger",
+                          f"{e.get('paciente', '')} — {e.get('examen', '')}\nSe recordará "
+                          f"{nx.hora_corta(e.get('aviso_laboratorio', 0))} · registró {e.get('creado_por', '')}",
+                          NARANJA)
                 else:
                     Aviso(self.raiz, "🧪 Nuevo examen pendiente",
                           f"{e.get('paciente', '')} — {e.get('examen', '')}\nSe recordará "
@@ -515,27 +769,38 @@ class App:
     def _ev_leido(self, datos):
         k, error = datos
         if error:
-            messagebox.showerror(NOMBRE_APP, f"No se pudo marcar como leído:\n{error}")
+            messagebox.showerror(NOMBRE_APP, f"No se pudo guardar el cambio:\n{error}")
         if self.vigia:
             self.vigia.ahora()
 
     # ---- acciones
-    def marcar_leido(self, k: str):
+    def _enviar(self, k: str, cambio: dict, llamar):
         if k not in self.examenes or self.vigia is None:
             return
-        self.examenes[k] = {**self.examenes[k], "estado": "leido", "leido_por": self.autor}  # se ve de inmediato
+        self.examenes[k] = {**self.examenes[k], **cambio}  # se ve de inmediato
         self.refrescar()
 
         def subir():
             try:
-                self.vigia.cliente().marcar_leido(k, self.autor)
+                llamar(self.vigia.cliente())
                 self.eventos.put(("leido", (k, "")))
             except nx.ErrorRed as e:
                 self.eventos.put(("leido", (k, str(e))))
 
         threading.Thread(target=subir, daemon=True).start()
 
+    def marcar_leido(self, k: str):
+        self._enviar(k, {"estado": "leido", "leido_por": self.autor},
+                     lambda c: c.marcar_leido(k, self.autor))
+
+    def marcar_recogido(self, k: str):
+        e = self.examenes.get(k, {})
+        self._enviar(k, {"sin_recoger": False,
+                         "recordar": nx.fecha_recordar(e.get("examen", ""), date.today().isoformat())},
+                     lambda c: c.marcar_recogido(k, self.autor))
+
     def refrescar(self):
+        self._ultimos_por_leer = tuple(k for k, _e in self.por_leer)
         if isinstance(self.vista, Panel):
             self.vista.pintar()
         self.revisar_alerta()
@@ -556,74 +821,122 @@ class App:
             Aviso(self.raiz, "✔ Todo al día", "No quedan exámenes por leer hoy.", VERDE, 5)
 
     def reloj(self):
-        """Cada minuto: al cambiar el día, los pendientes de hoy aparecen solos."""
+        """Cada 30 s: al cambiar el día o al cumplirse las 7 horas de una muestra sin recoger, la alerta se
+        actualiza sola."""
         hoy = date.today().isoformat()
-        if getattr(self, "_hoy", hoy) != hoy:
+        if getattr(self, "_hoy", hoy) != hoy or tuple(k for k, _e in self.por_leer) != self._ultimos_por_leer:
+            if any(nx.sin_recoger(self.examenes[k]) for k, _e in self.por_leer if k not in self._ultimos_por_leer):
+                Aviso(self.raiz, "⏳ Recordatorio de laboratorio",
+                      "Una muestra lleva 7 horas sin que el laboratorio se la lleve.", NARANJA, 12)
             self.refrescar()
         self._hoy = hoy
-        self.raiz.after(60_000, self.reloj)
+        self.raiz.after(30_000, self.reloj)
 
 
 class Panel(ctk.CTkFrame):
+    PESTANAS = ("Por leer hoy", "En camino", "Leídos")
+
     def __init__(self, app: App):
         super().__init__(app.raiz, fg_color=FONDO)
         self.app = app
-        cabecera = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0)
-        cabecera.pack(fill="x")
-        ctk.CTkLabel(cabecera, text="🧪  Exámenes", font=fuente(20, "bold"), text_color=TEXTO).pack(
-            anchor="w", padx=20, pady=(16, 0))
-        self.estado = ctk.CTkLabel(cabecera, text="", font=fuente(12), text_color=SUAVE)
-        self.estado.pack(anchor="w", padx=20, pady=(0, 14))
-        botones = ctk.CTkFrame(self, fg_color="transparent")
-        botones.pack(fill="x", padx=16, pady=(14, 4))
-        estilo = dict(height=44, corner_radius=14, font=fuente(13, "bold"))
-        ctk.CTkButton(botones, text="＋  Cargar examen pendiente", fg_color=ACENTO, hover_color="#0EA5C9",
-                      text_color="#04121F", command=lambda: Formulario(app), **estilo).pack(fill="x", pady=3)
-        ctk.CTkButton(botones, text="🩻  Reporte de ecografía", fg_color=PANEL_2, hover_color=BORDE,
-                      border_width=1, border_color=ACENTO, text_color=TEXTO,
-                      command=lambda: Formulario(app, ecografia=True), **estilo).pack(fill="x", pady=3)
+        Degradado(self, (ACENTO, VIOLETA), 4).pack(fill="x")
+        cabecera = ctk.CTkFrame(self, fg_color="transparent")
+        cabecera.pack(fill="x", padx=18, pady=(16, 6))
+        ctk.CTkLabel(cabecera, text="🧪", font=fuente(22), width=48, height=48, corner_radius=14,
+                     fg_color=mezclar(FONDO, ACENTO, 0.2)).pack(side="left")
+        textos = ctk.CTkFrame(cabecera, fg_color="transparent")
+        textos.pack(side="left", padx=12)
+        ctk.CTkLabel(textos, text="Exámenes Vet", font=fuente(20, "bold"), text_color=TEXTO, anchor="w").pack(
+            anchor="w")
+        self.estado = ctk.CTkLabel(textos, text="", font=fuente(11), text_color=SUAVE, anchor="w")
+        self.estado.pack(anchor="w")
+
+        # Contadores
+        cifras = ctk.CTkFrame(self, fg_color="transparent")
+        cifras.pack(fill="x", padx=14, pady=(8, 4))
+        self.cifras: dict[str, ctk.CTkLabel] = {}
+        for i, (clave, texto, color) in enumerate((("hoy", "Por leer hoy", ROJO), ("camino", "En camino", ACENTO),
+                                                   ("lab", "Sin recoger", NARANJA))):
+            caja = ctk.CTkFrame(cifras, fg_color=PANEL, corner_radius=16, border_width=1, border_color=BORDE,
+                                cursor="hand2")
+            caja.grid(row=0, column=i, sticky="ew", padx=4)
+            cifras.grid_columnconfigure(i, weight=1)
+            numero = ctk.CTkLabel(caja, text="0", font=fuente(26, "bold"), text_color=color)
+            numero.pack(anchor="w", padx=14, pady=(10, 0))
+            nombre = ctk.CTkLabel(caja, text=texto, font=fuente(11), text_color=SUAVE)
+            nombre.pack(anchor="w", padx=14, pady=(0, 10))
+            self.cifras[clave] = numero
+            destino = "Por leer hoy" if clave == "hoy" else "En camino"
+            for w in (caja, numero, nombre):
+                w.bind("<Button-1>", lambda _e, d=destino: self.cambiar(d))
+
+        # Acciones
+        acciones = ctk.CTkFrame(self, fg_color="transparent")
+        acciones.pack(fill="x", padx=18, pady=(10, 4))
+        boton(acciones, "＋  Examen pendiente", ACENTO, lambda: Formulario(app), alto=46).grid(
+            row=0, column=0, sticky="ew", padx=(0, 5))
+        boton(acciones, "🔍  Ecografía", VIOLETA, lambda: Formulario(app, ecografia=True), alto=46).grid(
+            row=0, column=1, sticky="ew", padx=(5, 0))
+        acciones.grid_columnconfigure((0, 1), weight=1)
+
+        self.pestana = ctk.StringVar(value=self.PESTANAS[0])
+        self.selector = ctk.CTkSegmentedButton(self, values=list(self.PESTANAS), variable=self.pestana,
+                                               command=lambda _v: self.pintar(), height=36, corner_radius=18,
+                                               font=fuente(12, "bold"), fg_color=PANEL,
+                                               selected_color=mezclar(PANEL, ACENTO, 0.35),
+                                               selected_hover_color=mezclar(PANEL, ACENTO, 0.45),
+                                               unselected_color=PANEL, unselected_hover_color=PANEL_2,
+                                               text_color=TEXTO)
+        self.selector.pack(fill="x", padx=18, pady=(14, 4))
         self.lista = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        self.lista.pack(fill="both", expand=True, padx=10, pady=8)
-        pie = ctk.CTkFrame(self, fg_color="transparent")
-        pie.pack(fill="x", padx=16, pady=(0, 10))
-        ctk.CTkLabel(pie, text=f"{app.autor} · v{VERSION}", font=fuente(11), text_color=SUAVE).pack(side="left")
-        boton = ctk.CTkLabel(pie, text="Desconectar", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
+        self.lista.pack(fill="both", expand=True, padx=10, pady=6)
+
+        pie = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=0)
+        pie.pack(fill="x", side="bottom")
+        iniciales = "".join(p[:1] for p in app.autor.replace(".", " ").split()[-2:]).upper() or "D"
+        ctk.CTkLabel(pie, text=iniciales, width=30, height=30, corner_radius=15, font=fuente(11, "bold"),
+                     fg_color=mezclar(PANEL, VIOLETA, 0.35), text_color=TEXTO).pack(side="left", padx=(14, 8), pady=8)
+        ctk.CTkLabel(pie, text=f"{app.autor}  ·  v{VERSION}", font=fuente(11), text_color=SUAVE).pack(side="left")
+        salir = ctk.CTkLabel(pie, text="Desconectar", font=ctk.CTkFont(family="Segoe UI", size=11, underline=True),
                              text_color=SUAVE, cursor="hand2")
-        boton.pack(side="right")
-        boton.bind("<Button-1>", lambda _e: app.desconectar())
+        salir.pack(side="right", padx=14)
+        salir.bind("<Button-1>", lambda _e: app.desconectar())
+        self.pintar()
+
+    def cambiar(self, pestana: str):
+        self.pestana.set(pestana)
         self.pintar()
 
     def pintar_estado(self):
         texto, color = self.app.estado_texto
         self.estado.configure(text=f"●  {texto} · código {self.app.config.get('codigo', '')}", text_color=color)
 
-    def titulo(self, texto: str, color: str = SUAVE):
-        ctk.CTkLabel(self.lista, text=texto, font=fuente(12, "bold"), text_color=color, anchor="w").pack(
-            fill="x", padx=6, pady=(12, 2))
-
     def pintar(self):
         self.pintar_estado()
+        examenes = self.app.examenes
+        hoy, despues, listos = self.app.por_leer, nx.proximos(examenes), nx.leidos(examenes)[:15]
+        self.cifras["hoy"].configure(text=str(len(hoy)), text_color=ROJO if hoy else SUAVE)
+        self.cifras["camino"].configure(text=str(len(despues)))
+        sin = sum(1 for e in examenes.values() if nx.sin_recoger(e))
+        self.cifras["lab"].configure(text=str(sin), text_color=NARANJA if sin else SUAVE)
         for w in self.lista.winfo_children():
             w.destroy()
-        hoy, despues, listos = self.app.por_leer, nx.proximos(self.app.examenes), nx.leidos(self.app.examenes)[:8]
-        self.titulo(f"POR LEER HOY ({len(hoy)})", ROJO if hoy else SUAVE)
-        if not hoy:
-            ctk.CTkLabel(self.lista, text="Nada por leer hoy ✔", font=fuente(12), text_color=SUAVE).pack(anchor="w", padx=8)
-        for k, e in hoy:
-            fila_examen(self.lista, e, lambda t, k=k: ctk.CTkButton(
-                t, text="✔ Leído", width=80, height=34, corner_radius=17, font=fuente(12, "bold"), fg_color=VERDE,
-                hover_color="#0E9F74", text_color="white", command=lambda: self.app.marcar_leido(k)))
-        self.titulo(f"PRÓXIMOS ({len(despues)})")
-        if not despues:
-            ctk.CTkLabel(self.lista, text="Sin resultados en camino", font=fuente(12), text_color=SUAVE).pack(
-                anchor="w", padx=8)
-        for _k, e in despues:
-            fila_examen(self.lista, e, detalle=f"Se recordará {nx.fecha_corta(e.get('recordar', ''))} "
-                                                f"({texto_fecha(e.get('recordar', ''))}) · registró {e.get('creado_por', '')}")
-        if listos:
-            self.titulo("LEÍDOS RECIENTEMENTE")
-            for _k, e in listos:
-                fila_examen(self.lista, e, detalle=f"✔ Leído por {e.get('leido_por', '')}")
+        pestana = self.pestana.get()
+        if pestana == "Por leer hoy":
+            if not hoy:
+                vacio(self.lista, "✨", "Nada por leer hoy")
+            for k, e in hoy:
+                tarjeta_examen(self.lista, self.app, k, e, "hoy")
+        elif pestana == "En camino":
+            if not despues:
+                vacio(self.lista, "📭", "Sin resultados en camino")
+            for k, e in despues:
+                tarjeta_examen(self.lista, self.app, k, e, "proximo")
+        else:
+            if not listos:
+                vacio(self.lista, "🗂", "Aún no hay exámenes leídos")
+            for k, e in listos:
+                tarjeta_examen(self.lista, self.app, k, e, "leido")
 
 
 def main():

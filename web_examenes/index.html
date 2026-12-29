@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050B16">
+<meta name="theme-color" content="#070C18">
 <title>Exámenes Vet</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icono-192.png">
@@ -12,92 +12,150 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root {
-    --fondo: #050B16; --panel: #0A1626; --panel2: #10233A; --texto: #EAF2FF; --suave: #8CA2BC;
-    --borde: #1F3A5A; --acento: #22C3EE; --verde: #12B886; --ambar: #F5A524; --rojo: #F04461;
+    --fondo: #070C18; --panel: #0E1729; --panel2: #142037; --panel3: #1A2945; --texto: #EEF3FF; --suave: #8FA3C0;
+    --borde: #22324F; --acento: #38D6F5; --violeta: #8B7CF6; --verde: #10C98F; --ambar: #F7B23B;
+    --rojo: #F5476A; --naranja: #FF8A3D; --teal: #4FD1A5;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--fondo); color: var(--texto);
     font: 15px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
-  body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); min-height: 100vh; }
+  body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); min-height: 100vh; min-height: 100dvh; }
   .oculto { display: none !important; }
-  header { background: var(--panel); padding: 18px 16px 14px; position: sticky; top: 0; z-index: 2; }
-  h1 { margin: 0; font-size: 21px; }
-  .estado { font-size: 12px; color: var(--suave); margin-top: 2px; }
-  main { padding: 12px 16px 90px; max-width: 640px; margin: 0 auto; }
-  button { font: inherit; border: 0; border-radius: 14px; cursor: pointer; }
-  .btn { width: 100%; padding: 13px; font-weight: 700; margin: 4px 0; }
-  .btn-acento { background: var(--acento); color: #04121F; }
-  .btn-borde { background: var(--panel2); color: var(--texto); border: 1px solid var(--acento); }
-  .btn-leido { background: var(--verde); color: #fff; padding: 10px 14px; border-radius: 20px; font-weight: 700;
-    white-space: nowrap; }
-  .titulo { font-size: 12px; font-weight: 700; color: var(--suave); margin: 18px 4px 6px; letter-spacing: .4px; }
-  .titulo.rojo { color: var(--rojo); }
-  .tarjeta { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 12px 14px;
-    margin: 6px 0; display: flex; gap: 10px; align-items: center; }
+  .franja { height: 4px; background: linear-gradient(90deg, var(--acento), var(--violeta)); }
+  header { padding: 16px 16px 6px; display: flex; gap: 12px; align-items: center; }
+  .logo { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; font-size: 22px;
+    background: color-mix(in srgb, var(--acento) 20%, var(--fondo)); flex: none; }
+  h1 { margin: 0; font-size: 20px; }
+  .estado { font-size: 12px; color: var(--suave); margin-top: 1px; }
+  main { padding: 6px 14px 90px; max-width: 640px; margin: 0 auto; }
+  button { font: inherit; border: 0; cursor: pointer; touch-action: manipulation; }
+  button:active { transform: scale(.97); }
+  .cifras { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+  .cifra { background: var(--panel); border: 1px solid var(--borde); border-radius: 16px; padding: 10px 12px;
+    text-align: left; color: var(--suave); font-size: 11px; }
+  .cifra b { display: block; font-size: 26px; line-height: 1.1; color: var(--suave); }
+  .acciones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+  .btn { width: 100%; padding: 13px; font-weight: 700; border-radius: 24px; }
+  .btn-acento { background: var(--acento); color: #06101F; }
+  .btn-violeta { background: var(--violeta); color: #fff; }
+  .btn-gris { background: var(--panel2); color: var(--suave); border: 1px solid var(--borde); }
+  .pestanas { display: flex; background: var(--panel); border-radius: 20px; padding: 4px; margin: 14px 0 6px; }
+  .pestanas button { flex: 1; background: transparent; color: var(--texto); padding: 8px 4px; border-radius: 16px;
+    font-weight: 700; font-size: 13px; }
+  .pestanas button.activa { background: color-mix(in srgb, var(--acento) 35%, var(--panel)); }
+  .tarjeta { --c: var(--teal); background: var(--panel); border: 1px solid color-mix(in srgb, var(--c) 28%, var(--panel));
+    border-radius: 16px; padding: 12px; margin: 8px 0; display: flex; gap: 10px; align-items: flex-start;
+    position: relative; animation: entrar .25s ease-out; }
+  .tarjeta::before { content: ""; position: absolute; left: 7px; top: 12px; bottom: 12px; width: 4px;
+    border-radius: 3px; background: var(--c); }
+  .tarjeta.urgente { background: color-mix(in srgb, var(--rojo) 8%, var(--panel)); border-color: color-mix(in srgb, var(--rojo) 55%, var(--panel)); }
+  @keyframes entrar { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+    margin-left: 8px; flex: none; color: var(--c); background: color-mix(in srgb, var(--c) 25%, var(--panel)); }
   .tarjeta .info { flex: 1; min-width: 0; }
   .paciente { font-weight: 700; font-size: 16px; }
-  .examen { font-weight: 700; color: var(--acento); }
-  .examen.largo { color: var(--ambar); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 3px 0 4px; }
+  .chip { font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 11px; color: var(--k);
+    background: color-mix(in srgb, var(--k) 18%, var(--panel)); }
   .detalle { font-size: 12px; color: var(--suave); }
-  .vacio { color: var(--suave); font-size: 13px; padding: 2px 6px; }
-  label { display: block; font-size: 12px; font-weight: 700; color: var(--suave); margin: 12px 0 4px; }
-  input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--borde);
-    background: var(--panel); color: var(--texto); font: inherit; }
+  .botones { display: flex; flex-direction: column; gap: 6px; flex: none; }
+  .btn-leido { background: var(--verde); color: #06101F; padding: 9px 14px; border-radius: 20px; font-weight: 700;
+    white-space: nowrap; }
+  .btn-recogido { background: color-mix(in srgb, var(--naranja) 12%, var(--panel)); color: var(--naranja);
+    border: 1px solid color-mix(in srgb, var(--naranja) 55%, var(--panel)); padding: 8px 12px; border-radius: 20px;
+    font-weight: 700; white-space: nowrap; font-size: 13px; }
+  .vacio { color: var(--suave); text-align: center; padding: 26px 0; }
+  .vacio div { font-size: 34px; }
+  label { display: block; font-size: 11px; font-weight: 700; color: var(--suave); margin: 14px 0 5px; letter-spacing: .3px; }
+  input { width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--borde); background: var(--panel2);
+    color: var(--texto); font: inherit; font-size: 16px; }
+  input:focus { outline: none; border-color: var(--acento); }
   .error { color: var(--rojo); font-size: 13px; min-height: 18px; margin-top: 8px; }
-  .aviso-recordar { color: var(--acento); font-size: 13px; margin-top: 8px; }
-  .conectar { padding: 40px 24px; max-width: 420px; margin: 0 auto; text-align: center; }
-  .conectar .grande { font-size: 50px; }
+  .aviso-recordar { color: var(--acento); font-size: 13px; font-weight: 700; margin-top: 10px; }
+  .conectar { padding: 22px 18px; max-width: 440px; margin: 0 auto; }
+  .conectar .caja { background: var(--panel); border: 1px solid var(--borde); border-radius: 22px; padding: 26px 22px;
+    text-align: center; }
+  .conectar .logo { margin: 0 auto 10px; width: 70px; height: 70px; font-size: 32px; border-radius: 22px; }
   .conectar input#codigo { text-align: center; font-size: 22px; font-weight: 700; letter-spacing: 2px; }
   .conectar label { text-align: left; }
+  .tipos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .tipos button { background: var(--panel2); color: var(--texto); border: 1px solid var(--borde); border-radius: 17px;
+    padding: 8px 4px; font-weight: 700; font-size: 12px; }
+  .tipos button.activo { background: var(--k); border-color: var(--k); color: #06101F; }
+  .lab { background: color-mix(in srgb, var(--naranja) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--naranja) 40%, var(--panel));
+    border-radius: 14px; padding: 12px 14px; margin-top: 16px; }
+  .lab label.interruptor { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; color: var(--texto);
+    letter-spacing: 0; cursor: pointer; }
+  .lab input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--naranja); flex: none; }
+  .lab .texto { font-size: 12px; color: color-mix(in srgb, var(--naranja) 65%, var(--texto)); margin-top: 6px; }
   /* Alerta: no se quita hasta que todo esté leído */
-  .alerta { position: fixed; inset: 0; background: var(--fondo); z-index: 10; display: flex;
-    flex-direction: column; }
-  .alerta .cab { background: #2A1220; padding: calc(18px + env(safe-area-inset-top)) 18px 14px; }
-  .alerta h2 { margin: 0; font-size: 20px; color: #FFD7DF; }
-  .alerta .sub { color: #F2A7B6; font-size: 12px; }
+  .alerta { position: fixed; inset: 0; background: var(--fondo); z-index: 10; display: flex; flex-direction: column; }
+  .alerta .cab { background: linear-gradient(90deg, var(--rojo), var(--violeta));
+    padding: calc(18px + env(safe-area-inset-top)) 18px 14px; }
+  .alerta h2 { margin: 0; font-size: 20px; color: #fff; }
+  .alerta .sub { color: #F3E8FF; font-size: 12px; }
   .alerta .lista { flex: 1; overflow-y: auto; padding: 10px 14px; }
-  .alerta .pie { padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); text-align: right; }
-  .btn-reducir { background: var(--panel2); color: var(--suave); padding: 10px 16px; border-radius: 18px; }
+  .alerta .pie { padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between;
+    align-items: center; color: var(--rojo); font-size: 13px; }
+  .btn-reducir { background: var(--panel2); color: var(--suave); padding: 10px 16px; border-radius: 18px;
+    border: 1px solid var(--borde); }
   .pastilla { position: fixed; right: 14px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 9;
-    background: #2A1220; color: #FFD7DF; font-weight: 700; padding: 12px 18px; border-radius: 24px;
+    background: var(--rojo); color: #fff; font-weight: 700; padding: 12px 18px; border-radius: 24px;
     box-shadow: 0 6px 22px rgba(0,0,0,.5); }
-  .hoja { position: fixed; inset: 0; background: rgba(3, 6, 12, .9); z-index: 8; overflow-y: auto; }
-  .hoja .caja { background: var(--fondo); max-width: 520px; margin: 0 auto; min-height: 100%; padding: 22px 18px; }
-  .hoja h2 { margin: 0 0 4px; }
-  .fila-botones { display: flex; gap: 8px; margin-top: 14px; }
-  .fila-botones .btn { flex: 1; }
-  .btn-gris { background: var(--panel2); color: var(--suave); }
-  .permiso { background: var(--panel2); border: 1px solid var(--ambar); color: var(--texto); border-radius: 12px;
-    padding: 10px 12px; font-size: 13px; margin-top: 10px; display: flex; gap: 10px; align-items: center; }
-  .permiso button { background: var(--ambar); color: #1a1000; padding: 8px 12px; border-radius: 10px; font-weight: 700; }
+  .hoja { position: fixed; inset: 0; background: rgba(3, 6, 12, .9); z-index: 8; display: flex; justify-content: center; }
+  .hoja .caja { background: var(--fondo); width: 100%; max-width: 520px; display: flex; flex-direction: column; height: 100%; }
+  .hoja .cab { padding: calc(18px + env(safe-area-inset-top)) 18px 14px; background: linear-gradient(90deg, var(--c, var(--acento)), color-mix(in srgb, var(--c, var(--acento)) 45%, var(--fondo))); }
+  .hoja .cab h2 { margin: 0; color: #fff; font-size: 19px; }
+  .hoja .cab div { color: #EAF6FF; font-size: 12px; }
+  .hoja .cuerpo { flex: 1; overflow-y: auto; padding: 4px 18px 18px; }
+  .hoja .pie { padding: 10px 18px calc(14px + env(safe-area-inset-bottom)); background: var(--panel); }
+  .fila-botones { display: flex; gap: 8px; }
+  .fila-botones .btn-gris { flex: 0 0 34%; }
   .aviso { position: fixed; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); z-index: 20;
-    background: var(--panel2); border: 1px solid var(--acento); border-radius: 14px; padding: 12px 14px;
-    box-shadow: 0 8px 26px rgba(0,0,0,.55); font-size: 14px; }
+    background: var(--panel); border: 1px solid var(--borde); border-left: 5px solid var(--k, var(--acento));
+    border-radius: 14px; padding: 12px 14px; box-shadow: 0 8px 26px rgba(0,0,0,.55); font-size: 14px;
+    animation: entrar .25s ease-out; }
+  .aviso b { color: var(--k, var(--acento)); }
   footer { font-size: 12px; color: var(--suave); text-align: center; padding: 10px; }
   footer a { color: var(--suave); }
 </style>
 </head>
 <body>
+<div class="franja"></div>
 <section id="vista-conectar" class="conectar oculto">
-  <div class="grande">🧪</div>
-  <h1>Conectar con el asistente</h1>
-  <p class="detalle">En el asistente principal abra ⚙ Configuración › 🩺 Conectar doctores y escriba el código que aparece.</p>
-  <label for="codigo">Código de conexión</label>
-  <input id="codigo" placeholder="K7P2-Q9XM" autocomplete="off" autocapitalize="characters">
-  <label for="nombre">Su nombre (así verán quién leyó cada examen)</label>
-  <input id="nombre" placeholder="Ej. Dra. Ana Gómez" autocomplete="name">
-  <div class="error" id="error-conectar"></div>
-  <button class="btn btn-acento" id="btn-conectar">Conectar</button>
+  <div class="caja">
+    <div class="logo">🧪</div>
+    <h1>Exámenes Vet</h1>
+    <p class="detalle">En el asistente principal abra ⚙ Configuración › 🩺 Conectar doctores y escriba el código que aparece.</p>
+    <label for="codigo">CÓDIGO DE CONEXIÓN</label>
+    <input id="codigo" placeholder="K7P2-Q9XM" autocomplete="off" autocapitalize="characters">
+    <label for="nombre">SU NOMBRE (así verán quién leyó cada examen)</label>
+    <input id="nombre" placeholder="Ej. Dra. Ana Gómez" autocomplete="name">
+    <div class="error" id="error-conectar"></div>
+    <button class="btn btn-acento" id="btn-conectar">Conectar →</button>
+  </div>
 </section>
 
 <section id="vista-panel" class="oculto">
   <header>
-    <h1>🧪 Exámenes</h1>
-    <div class="estado" id="estado">Conectando…</div>
+    <div class="logo">🧪</div>
+    <div><h1>Exámenes Vet</h1><div class="estado" id="estado">Conectando…</div></div>
   </header>
   <main>
-    <button class="btn btn-acento" id="btn-cargar">＋ Cargar examen pendiente</button>
-    <button class="btn btn-borde" id="btn-eco">🩻 Reporte de ecografía</button>
+    <div class="cifras">
+      <button class="cifra" data-pestana="hoy"><b id="n-hoy">0</b>Por leer hoy</button>
+      <button class="cifra" data-pestana="camino"><b id="n-camino">0</b>En camino</button>
+      <button class="cifra" data-pestana="camino"><b id="n-lab">0</b>Sin recoger</button>
+    </div>
+    <div class="acciones">
+      <button class="btn btn-acento" id="btn-cargar">＋ Examen pendiente</button>
+      <button class="btn btn-violeta" id="btn-eco">🔍 Ecografía</button>
+    </div>
+    <div class="pestanas">
+      <button data-pestana="hoy" class="activa">Por leer hoy</button>
+      <button data-pestana="camino">En camino</button>
+      <button data-pestana="leidos">Leídos</button>
+    </div>
     <div id="lista"></div>
   </main>
   <footer><span id="quien"></span> · <a href="#" id="btn-desconectar">Desconectar</a></footer>
@@ -105,24 +163,32 @@
 
 <section id="hoja" class="hoja oculto">
   <div class="caja">
-    <h2 id="hoja-titulo">Examen pendiente</h2>
-    <div class="detalle">Les llegará a todos los doctores conectados y se recordará el día de leerlo.</div>
-    <label for="f-paciente">Nombre del paciente (mascota) *</label>
-    <input id="f-paciente" placeholder="Ej. Luna">
-    <label for="f-propietario">Propietario</label>
-    <input id="f-propietario" placeholder="Opcional">
-    <label for="f-examen">Examen *</label>
-    <input id="f-examen" list="tipos" placeholder="Elija o escriba el examen">
-    <datalist id="tipos"></datalist>
-    <label for="f-fecha">Fecha de la muestra / del estudio</label>
-    <input id="f-fecha" type="date">
-    <label for="f-nota">Nota</label>
-    <input id="f-nota" placeholder="Opcional">
-    <div class="aviso-recordar" id="f-recordar"></div>
-    <div class="error" id="f-error"></div>
-    <div class="fila-botones">
-      <button class="btn btn-gris" id="f-cancelar">Cancelar</button>
-      <button class="btn btn-acento" id="f-guardar">Guardar y avisar</button>
+    <div class="cab"><h2 id="hoja-titulo">Nuevo examen pendiente</h2>
+      <div>Les llega a todos los doctores conectados y se recuerda solo.</div></div>
+    <div class="cuerpo">
+      <label for="f-paciente">PACIENTE (MASCOTA) *</label>
+      <input id="f-paciente" placeholder="Ej. Luna">
+      <label for="f-propietario">PROPIETARIO</label>
+      <input id="f-propietario" placeholder="Opcional">
+      <label>EXAMEN *</label>
+      <div class="tipos" id="tipos"></div>
+      <input id="f-otro" class="oculto" placeholder="¿Cuál examen? (ej. PCR, Uroanálisis)" style="margin-top:8px">
+      <label for="f-fecha">FECHA DE LA MUESTRA / DEL ESTUDIO</label>
+      <input id="f-fecha" type="date">
+      <label for="f-nota">NOTA</label>
+      <input id="f-nota" placeholder="Opcional">
+      <div class="lab">
+        <label class="interruptor"><input type="checkbox" id="f-lab"> ⏳ Aún no se lo lleva el laboratorio</label>
+        <div class="texto" id="f-lab-texto"></div>
+      </div>
+      <div class="aviso-recordar" id="f-recordar"></div>
+    </div>
+    <div class="pie">
+      <div class="error" id="f-error"></div>
+      <div class="fila-botones">
+        <button class="btn btn-gris" id="f-cancelar">Cancelar</button>
+        <button class="btn btn-acento" id="f-guardar">✔ Guardar y avisar</button>
+      </div>
     </div>
   </div>
 </section>
@@ -130,10 +196,10 @@
 <section id="alerta" class="alerta oculto">
   <div class="cab">
     <h2 id="alerta-titulo"></h2>
-    <div class="sub">Esta ventana se quita cuando todos los exámenes estén leídos.</div>
+    <div class="sub">Esta ventana se quita cuando todos estén leídos.</div>
   </div>
   <div class="lista" id="alerta-lista"></div>
-  <div class="pie"><button class="btn-reducir" id="btn-reducir">Reducir (15 min)</button></div>
+  <div class="pie"><span id="alerta-urgentes"></span><button class="btn-reducir" id="btn-reducir">Reducir (15 min)</button></div>
 </section>
 <button id="pastilla" class="pastilla oculto"></button>
 

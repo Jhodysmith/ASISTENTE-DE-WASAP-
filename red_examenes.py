@@ -20,6 +20,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import unicodedata
@@ -39,6 +40,7 @@ TIPOS_EXAMEN = ["Prequirúrgico", "Coprológico", "Ecografía", "Hemograma", "Qu
                 "Patología", "Otro"]
 LARGOS = ("citolog", "patolog", "biops", "histopat")  # resultados que tardan: se recuerdan a los 10 días
 EXAMEN_WHATSAPP = "Lectura de resultado"  # solicitudes que llegan del menú de WhatsApp
+HORAS_LABORATORIO = 7  # "Aún no lo recoge el laboratorio": se recuerda a las 7 horas (y al día siguiente, prioritario)
 
 
 def normalizar(texto: str) -> str:
@@ -93,17 +95,62 @@ def nuevo_examen(paciente: str, examen: str, fecha_muestra: str, autor: str, pro
     return datos
 
 
-def por_leer_hoy(examenes: dict[str, dict], hoy: str | None = None) -> list[tuple[str, dict]]:
-    """Pendientes cuyo día de lectura ya llegó (los más antiguos primero)."""
-    hoy = hoy or date.today().isoformat()
-    lista = [(k, e) for k, e in examenes.items() if e.get("estado") != "leido" and e.get("recordar", "") <= hoy]
-    return sorted(lista, key=lambda x: (x[1].get("recordar", ""), x[1].get("creado", 0)))
+def ahora_ms() -> int:
+    return int(time.time() * 1000)
 
 
-def proximos(examenes: dict[str, dict], hoy: str | None = None) -> list[tuple[str, dict]]:
+def sin_recoger(e: dict) -> bool:
+    """El laboratorio aún no se ha llevado la muestra."""
+    return bool(e.get("sin_recoger")) and e.get("estado") != "leido"
+
+
+def prioritario(e: dict, hoy: str | None = None) -> bool:
+    """Se marcó "aún no lo recoge el laboratorio", pasaron las 7 horas y sigue sin reportarse al otro día."""
     hoy = hoy or date.today().isoformat()
-    lista = [(k, e) for k, e in examenes.items() if e.get("estado") != "leido" and e.get("recordar", "") > hoy]
-    return sorted(lista, key=lambda x: (x[1].get("recordar", ""), x[1].get("creado", 0)))
+    return sin_recoger(e) and str(e.get("sin_recoger_desde", hoy)) < hoy
+
+
+def toca_hoy(e: dict, hoy: str | None = None, ahora: int | None = None) -> bool:
+    if e.get("estado") == "leido":
+        return False
+    if sin_recoger(e):  # a las 7 horas de registrarlo (el mismo día) y desde entonces
+        return (ahora or ahora_ms()) >= int(e.get("aviso_laboratorio", 0)) or prioritario(e, hoy)
+    return e.get("recordar", "") <= (hoy or date.today().isoformat())
+
+
+def _orden(hoy: str):
+    return lambda x: (not prioritario(x[1], hoy), x[1].get("recordar", ""), x[1].get("creado", 0))
+
+
+def por_leer_hoy(examenes: dict[str, dict], hoy: str | None = None, ahora: int | None = None) -> list[tuple[str, dict]]:
+    """Pendientes cuyo momento ya llegó: primero los prioritarios, luego los más antiguos."""
+    hoy = hoy or date.today().isoformat()
+    lista = [(k, e) for k, e in examenes.items() if toca_hoy(e, hoy, ahora)]
+    return sorted(lista, key=_orden(hoy))
+
+
+def proximos(examenes: dict[str, dict], hoy: str | None = None, ahora: int | None = None) -> list[tuple[str, dict]]:
+    hoy = hoy or date.today().isoformat()
+    lista = [(k, e) for k, e in examenes.items() if e.get("estado") != "leido" and not toca_hoy(e, hoy, ahora)]
+    return sorted(lista, key=lambda x: (not sin_recoger(x[1]), x[1].get("aviso_laboratorio", 0),
+                                        x[1].get("recordar", ""), x[1].get("creado", 0)))
+
+
+def marcar_sin_recoger(e: dict) -> dict:
+    """Aún no lo recoge el laboratorio: aviso a las 7 horas; si sigue así al otro día, sale como prioritario."""
+    e.update(sin_recoger=True, sin_recoger_desde=date.today().isoformat(),
+             aviso_laboratorio=ahora_ms() + HORAS_LABORATORIO * 3600 * 1000)
+    return e
+
+
+def hora_corta(ms: int) -> str:
+    from datetime import datetime
+    try:
+        d = datetime.fromtimestamp(int(ms) / 1000)
+    except (TypeError, ValueError, OSError):
+        return ""
+    texto = d.strftime("%I:%M %p").lstrip("0").replace("AM", "a. m.").replace("PM", "p. m.")
+    return texto if d.date() == date.today() else f"{fecha_corta(d.date().isoformat())} {texto}"
 
 
 def leidos(examenes: dict[str, dict]) -> list[tuple[str, dict]]:
@@ -158,7 +205,7 @@ class Servidor:
 
         for puerto in range(PUERTO, PUERTO + 10):
             try:
-                self.http = ThreadingHTTPServer(("0.0.0.0", puerto), Manejador)
+                self.http = _ServidorHTTP(("0.0.0.0", puerto), Manejador)
                 break
             except OSError:
                 continue
@@ -245,6 +292,18 @@ class Servidor:
             self._cambio()
             return True
 
+    def marcar_recogido(self, id_examen: str, autor: str) -> bool:
+        """El laboratorio ya se llevó la muestra: desde hoy cuenta el tiempo normal del resultado."""
+        with self.cond:
+            e = self.examenes.get(id_examen)
+            if not e or not e.get("sin_recoger"):
+                return False
+            hoy = date.today().isoformat()
+            e.update(sin_recoger=False, recogido_por=autor, recogido_en=ahora_ms(),
+                     recordar=fecha_recordar(e.get("examen", ""), hoy))
+            self._cambio()
+            return True
+
     def borrar(self, id_examen: str):
         with self.cond:
             if self.examenes.pop(id_examen, None) is not None:
@@ -264,6 +323,13 @@ class Servidor:
         with self.cond:
             self.cond.wait_for(lambda: self.version > desde or not self.activo, timeout=segundos)
             return self.version, {k: dict(v) for k, v in self.examenes.items()}
+
+
+class _ServidorHTTP(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """Un celular que cierra la página a mitad de la espera no es un error: no se llena el registro."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class _Manejador(BaseHTTPRequestHandler):
@@ -346,9 +412,13 @@ class _Manejador(BaseHTTPRequestHandler):
                              str(d.get("nota", ""))[:300])
             if d.get("id"):
                 e["id"] = str(d["id"])[:24]
+            if d.get("sin_recoger"):
+                marcar_sin_recoger(e)
             self._responder(200, {"id": self.dueno.agregar(e)})
         elif ruta == "/api/leido":
             self._responder(200, {"ok": self.dueno.marcar_leido(str(d.get("id", "")), autor)})
+        elif ruta == "/api/recogido":
+            self._responder(200, {"ok": self.dueno.marcar_recogido(str(d.get("id", "")), autor)})
         elif ruta == "/api/borrar":
             self.dueno.borrar(str(d.get("id", "")))
             self._responder(200, {"ok": True})
@@ -426,10 +496,14 @@ class Cliente:
     def estado(self, desde: int = 0, espera: float = 35) -> dict:
         return self._pedir("GET", f"/api/estado?desde={desde}", espera=espera)
 
-    def agregar(self, paciente, examen, fecha_muestra, autor, propietario="", nota="", id_examen=None):
+    def agregar(self, paciente, examen, fecha_muestra, autor, propietario="", nota="", id_examen=None,
+                sin_recoger=False):
         return self._pedir("POST", "/api/examenes", {"paciente": paciente, "examen": examen, "fecha_muestra": fecha_muestra,
                                                      "autor": autor, "propietario": propietario, "nota": nota,
-                                                     "id": id_examen})
+                                                     "id": id_examen, "sin_recoger": bool(sin_recoger)})
+
+    def marcar_recogido(self, id_examen: str, autor: str):
+        return self._pedir("POST", "/api/recogido", {"id": id_examen, "autor": autor})
 
     def marcar_leido(self, id_examen: str, autor: str):
         return self._pedir("POST", "/api/leido", {"id": id_examen, "autor": autor})

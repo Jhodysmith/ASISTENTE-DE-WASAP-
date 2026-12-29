@@ -5,6 +5,9 @@ const TIPOS = ["Prequirúrgico", "Coprológico", "Ecografía", "Hemograma", "Qu�
   "Patología", "Otro"];
 const ALFABETO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const REAPARECER_MS = 15 * 60 * 1000;
+const HORAS_LABORATORIO = 7;  // "Aún no se lo lleva el laboratorio": aviso a las 7 horas; al otro día, prioritario
+let pestana = "hoy";
+let tipoElegido = "";
 const $ = (id) => document.getElementById(id);
 
 const guardado = {
@@ -61,12 +64,31 @@ async function pedir(metodo, ruta, datos, espera = 10000) {
   }
 }
 
-const porLeerHoy = () => Object.entries(examenes).filter(([, e]) => e.estado !== "leido" && (e.recordar || "") <= hoyISO())
-  .sort((a, b) => (a[1].recordar || "").localeCompare(b[1].recordar || "") || (a[1].creado || 0) - (b[1].creado || 0));
-const proximos = () => Object.entries(examenes).filter(([, e]) => e.estado !== "leido" && (e.recordar || "") > hoyISO())
-  .sort((a, b) => (a[1].recordar || "").localeCompare(b[1].recordar || ""));
+const sinRecoger = (e) => !!e.sin_recoger && e.estado !== "leido";
+const prioritario = (e) => sinRecoger(e) && (e.sin_recoger_desde || hoyISO()) < hoyISO();
+const tocaHoy = (e) => e.estado !== "leido" && (sinRecoger(e)
+  ? Date.now() >= (e.aviso_laboratorio || 0) || prioritario(e) : (e.recordar || "") <= hoyISO());
+const porLeerHoy = () => Object.entries(examenes).filter(([, e]) => tocaHoy(e))
+  .sort((a, b) => prioritario(b[1]) - prioritario(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || "")
+    || (a[1].creado || 0) - (b[1].creado || 0));
+const proximos = () => Object.entries(examenes).filter(([, e]) => e.estado !== "leido" && !tocaHoy(e))
+  .sort((a, b) => sinRecoger(b[1]) - sinRecoger(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || ""));
 const leidos = () => Object.entries(examenes).filter(([, e]) => e.estado === "leido")
-  .sort((a, b) => (b[1].leido_en || 0) - (a[1].leido_en || 0)).slice(0, 8);
+  .sort((a, b) => (b[1].leido_en || 0) - (a[1].leido_en || 0)).slice(0, 15);
+function horaCorta(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const h = d.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" });
+  const iso = new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  return iso === hoyISO() ? h : `${fechaCorta(iso)} ${h}`;
+}
+function colorExamen(examen) {
+  const n = normalizar(examen);
+  if (n.includes("ecograf")) return "var(--violeta)";
+  if (diasParaRecordar(examen) === 10) return "var(--ambar)";
+  if (/lectura|informe|resultado/.test(n)) return "var(--acento)";
+  return "var(--teal)";
+}
 
 // Espera larga: el asistente responde apenas hay un cambio (o a los 25 s), y se vuelve a preguntar enseguida.
 let escuchando = false;
@@ -95,7 +117,9 @@ function recibir(lista) {
   for (const k of nuevos) {
     const e = lista[k];
     if (e.creado_por !== nombre && e.estado !== "leido") {
-      notificar("🧪 Nuevo examen pendiente", `${e.paciente} — ${e.examen}\nSe recordará ${fechaCorta(e.recordar)}`);
+      if (e.origen === "whatsapp") notificar("📱 Solicitud por WhatsApp", `${e.paciente} — ${e.examen}\nPropietario ${e.propietario || ""}`, "var(--rojo)");
+      else if (sinRecoger(e)) notificar("⏳ Muestra sin recoger", `${e.paciente} — ${e.examen}\nSe recordará ${horaCorta(e.aviso_laboratorio)}`, "var(--naranja)");
+      else notificar("🧪 Nuevo examen pendiente", `${e.paciente} — ${e.examen}\nSe recordará ${fechaCorta(e.recordar)}`);
     }
   }
   pintar();
@@ -103,9 +127,10 @@ function recibir(lista) {
 
 // ---------------------------------------------------------------- avisos en pantalla (sin internet no hay notificaciones del sistema)
 let avisadosHoy = guardado.leer("avisados_" + hoyISO());
-function notificar(titulo, cuerpo) {
+function notificar(titulo, cuerpo, color) {
   const caja = document.createElement("div");
   caja.className = "aviso";
+  if (color) caja.style.setProperty("--k", color);
   caja.innerHTML = `<b>${esc(titulo)}</b><br>${esc(cuerpo).replace(/\n/g, "<br>")}`;
   caja.onclick = () => caja.remove();
   document.body.appendChild(caja);
@@ -117,30 +142,53 @@ function revisarPermiso() {}
 // ---------------------------------------------------------------- interfaz
 function ponerEstado(texto, color) { const el = $("estado"); el.textContent = texto; el.style.color = color; }
 
-function tarjeta(k, e, detalle, conBoton) {
-  const largo = diasParaRecordar(e.examen) === 10 ? " largo" : "";
-  if (e.origen === "whatsapp" && !detalle.startsWith("✔")) detalle = "📱 Pedido por el cliente por WhatsApp" + (detalle.match(/ · ⚠.*/) || [""])[0];
+function tarjeta(k, e, modo) {
+  const urgente = prioritario(e), sin = sinRecoger(e);
+  const color = urgente ? "var(--rojo)" : sin ? "var(--naranja)" : colorExamen(e.examen);
+  const chips = [];
+  if (urgente) chips.push(["⚠ PRIORITARIO", "var(--rojo)"]);
+  chips.push([e.examen, colorExamen(e.examen)]);
+  if (sin && !urgente) chips.push(["Sin recoger", "var(--naranja)"]);
+  else if (!sin && e.origen === "whatsapp") chips.push(["📱 WhatsApp", "var(--acento)"]);
   const lineas = [];
-  if (e.propietario) lineas.push("Propietario: " + esc(e.propietario));
-  lineas.push(detalle);
-  if (e.nota) lineas.push("Nota: " + esc(e.nota));
-  return `<div class="tarjeta"><div class="info"><div class="paciente">${esc(e.paciente)}</div>
-    <div class="examen${largo}">${esc(e.examen)}</div><div class="detalle">${lineas.join("<br>")}</div></div>
-    ${conBoton ? `<button class="btn-leido" data-leido="${esc(k)}">✔ Leído</button>` : ""}</div>`;
+  if (modo === "leido") {
+    lineas.push(`✔ Leído por ${esc(e.leido_por)}` + (e.propietario ? " · " + esc(e.propietario) : ""));
+  } else {
+    if (e.propietario) lineas.push("Propietario: " + esc(e.propietario));
+    if (sin) lineas.push(`⏳ El laboratorio aún no se lo lleva · recordatorio ${Date.now() >= (e.aviso_laboratorio || 0) ? "ya" : horaCorta(e.aviso_laboratorio)}`);
+    else if (e.origen === "whatsapp") lineas.push("📱 Pedido por el cliente por WhatsApp");
+    else lineas.push(`Muestra del ${fechaLarga(e.fecha_muestra)} · registró ${esc(e.creado_por)}`);
+    if (e.nota) lineas.push("Nota: " + esc(e.nota));
+    if (modo === "hoy" && !sin) {
+      const dias = Math.round((new Date(hoyISO()) - new Date(e.recordar)) / 86400000);
+      if (dias > 0) lineas.push(`⚠ Pendiente desde hace ${dias} día${dias === 1 ? "" : "s"}`);
+    } else if (modo === "proximo" && !sin) {
+      lineas.push(`🔔 Se recordará ${fechaCorta(e.recordar)} (${fechaLarga(e.recordar)})`);
+    }
+  }
+  const botones = [];
+  if (modo === "hoy") botones.push(`<button class="btn-leido" data-leido="${esc(k)}">✔ Leído</button>`);
+  if (modo !== "leido" && sin) botones.push(`<button class="btn-recogido" data-recogido="${esc(k)}">🚚 Ya lo recogió</button>`);
+  const inicial = esc((e.paciente || "?").trim().slice(0, 1).toUpperCase() || "?");
+  return `<div class="tarjeta${urgente ? " urgente" : ""}" style="--c:${color}"><div class="avatar">${inicial}</div>
+    <div class="info"><div class="paciente">${esc(e.paciente)}</div>
+    <div class="chips">${chips.map(([t, c]) => `<span class="chip" style="--k:${c}">${esc(t)}</span>`).join("")}</div>
+    <div class="detalle">${lineas.join("<br>")}</div></div>
+    ${botones.length ? `<div class="botones">${botones.join("")}</div>` : ""}</div>`;
 }
+
+const vacio = (icono, texto) => `<div class="vacio"><div>${icono}</div>${texto}</div>`;
 
 function pintar() {
   const hoy = porLeerHoy(), despues = proximos(), listos = leidos();
-  let html = `<div class="titulo ${hoy.length ? "rojo" : ""}">POR LEER HOY (${hoy.length})</div>`;
-  html += hoy.length ? hoy.map(([k, e]) => tarjeta(k, e, `Muestra del ${fechaLarga(e.fecha_muestra)} · registró ${esc(e.creado_por)}`, true)).join("")
-    : `<div class="vacio">Nada por leer hoy ✔</div>`;
-  html += `<div class="titulo">PRÓXIMOS (${despues.length})</div>`;
-  html += despues.length ? despues.map(([k, e]) => tarjeta(k, e, `Se recordará ${fechaCorta(e.recordar)} (${fechaLarga(e.recordar)}) · registró ${esc(e.creado_por)}`, false)).join("")
-    : `<div class="vacio">Sin resultados en camino</div>`;
-  if (listos.length) {
-    html += `<div class="titulo">LEÍDOS RECIENTEMENTE</div>`;
-    html += listos.map(([k, e]) => tarjeta(k, e, `✔ Leído por ${esc(e.leido_por)}`, false)).join("");
-  }
+  const sin = Object.values(examenes).filter(sinRecoger).length;
+  const cifra = (id, n, color) => { $(id).textContent = n; $(id).style.color = n ? color : "var(--suave)"; };
+  cifra("n-hoy", hoy.length, "var(--rojo)"); cifra("n-camino", despues.length, "var(--acento)"); cifra("n-lab", sin, "var(--naranja)");
+  document.querySelectorAll(".pestanas button").forEach((b) => b.classList.toggle("activa", b.dataset.pestana === pestana));
+  let html;
+  if (pestana === "hoy") html = hoy.length ? hoy.map(([k, e]) => tarjeta(k, e, "hoy")).join("") : vacio("✨", "Nada por leer hoy");
+  else if (pestana === "camino") html = despues.length ? despues.map(([k, e]) => tarjeta(k, e, "proximo")).join("") : vacio("📭", "Sin resultados en camino");
+  else html = listos.length ? listos.map(([k, e]) => tarjeta(k, e, "leido")).join("") : vacio("🗂", "Aún no hay exámenes leídos");
   $("lista").innerHTML = html;
   pintarAlerta(hoy);
 }
@@ -148,13 +196,10 @@ function pintar() {
 function pintarAlerta(hoy) {
   const alerta = $("alerta"), pastilla = $("pastilla");
   if (!hoy.length) { alerta.classList.add("oculto"); pastilla.classList.add("oculto"); return; }
-  const n = hoy.length;
-  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por leer hoy`;
-  $("alerta-lista").innerHTML = hoy.map(([k, e]) => {
-    const dias = Math.round((new Date(hoyISO()) - new Date(e.recordar)) / 86400000);
-    const atraso = dias > 0 ? ` · ⚠ desde hace ${dias} día${dias === 1 ? "" : "s"}` : "";
-    return tarjeta(k, e, `Muestra del ${fechaLarga(e.fecha_muestra)} · registró ${esc(e.creado_por)}${atraso}`, true);
-  }).join("");
+  const n = hoy.length, urgentes = hoy.filter(([, e]) => prioritario(e)).length;
+  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy`;
+  $("alerta-urgentes").textContent = urgentes ? `⚠ ${urgentes} prioritario${urgentes === 1 ? "" : "s"}` : "";
+  $("alerta-lista").innerHTML = hoy.map(([k, e]) => tarjeta(k, e, "hoy")).join("");
   pastilla.textContent = `🔔 ${n} por leer`;
   const reducida = Date.now() < reducidaHasta;
   alerta.classList.toggle("oculto", reducida);
@@ -162,8 +207,20 @@ function pintarAlerta(hoy) {
   const clave = hoyISO() + ":" + hoy.map(([k]) => k).join(",");
   if (avisadosHoy !== clave) {  // una notificación por cada cambio de la lista del día
     avisadosHoy = clave; guardado.poner("avisados_" + hoyISO(), clave);
-    notificar(`🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por leer hoy`, hoy.map(([, e]) => `${e.paciente} — ${e.examen}`).join("\n"));
+    notificar(`🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy`, hoy.map(([, e]) => `${e.paciente} — ${e.examen}`).join("\n"));
   }
+}
+
+async function marcarRecogido(k) {
+  if (!examenes[k]) return;
+  examenes[k] = { ...examenes[k], sin_recoger: false, recordar: sumarDias(hoyISO(), diasParaRecordar(examenes[k].examen)) };
+  pintar();
+  try {
+    await pedir("POST", "/api/recogido", { id: k, autor: nombre });
+  } catch (e) {
+    alert("No se pudo guardar: " + e.message);
+  }
+  consultar(true);
 }
 
 async function marcarLeido(k) {
@@ -180,36 +237,53 @@ async function marcarLeido(k) {
 
 // ---------------------------------------------------------------- formulario
 function abrirFormulario(ecografia) {
-  $("hoja-titulo").textContent = ecografia ? "🩻 Reporte de ecografía" : "🧪 Examen pendiente";
-  for (const id of ["f-paciente", "f-propietario", "f-nota"]) $(id).value = "";
-  $("f-examen").value = ecografia ? "Ecografía" : "";
+  $("hoja-titulo").textContent = ecografia ? "🔍 Reporte de ecografía" : "🧪 Nuevo examen pendiente";
+  $("hoja").querySelector(".cab").style.setProperty("--c", ecografia ? "var(--violeta)" : "var(--acento)");
+  for (const id of ["f-paciente", "f-propietario", "f-nota", "f-otro"]) $(id).value = "";
+  $("f-lab").checked = false;
   $("f-fecha").value = hoyISO();
   $("f-error").textContent = "";
-  avisoRecordar();
+  elegirTipo(ecografia ? "Ecografía" : "");
   $("hoja").classList.remove("oculto");
   $("f-paciente").focus();
 }
+function elegirTipo(t) {
+  tipoElegido = t;
+  $("tipos").innerHTML = TIPOS.map((x) => `<button type="button" data-tipo="${x}" class="${x === t ? "activo" : ""}" style="--k:${colorExamen(x)}">${x}</button>`).join("");
+  $("f-otro").classList.toggle("oculto", t !== "Otro");
+  if (t === "Otro") $("f-otro").focus();
+  avisoRecordar();
+}
+const examenFormulario = () => (tipoElegido === "Otro" ? $("f-otro").value.trim() : tipoElegido);
 function avisoRecordar() {
-  const ex = $("f-examen").value.trim();
-  $("f-recordar").textContent = ex ? `🔔 Se recordará ${diasParaRecordar(ex) === 10 ? "a los 10 días (resultado demorado)" : "al día siguiente (máx. 24 h)"}.` : "";
+  const ex = examenFormulario();
+  const cuando = (x) => (diasParaRecordar(x) === 10 ? "a los 10 días (resultado demorado)" : "al día siguiente (máx. 24 h)");
+  const hora = horaCorta(Date.now() + HORAS_LABORATORIO * 3600000);
+  if ($("f-lab").checked) {
+    $("f-lab-texto").textContent = `Le recordamos en ${HORAS_LABORATORIO} horas (hoy a las ${hora}). Si para entonces no se ha reportado, mañana aparece como ⚠ PRIORITARIO.`;
+    $("f-recordar").textContent = ex ? `🔔 Cuando el laboratorio se lo lleve, toque «🚚 Ya lo recogió» y se recordará ${cuando(ex)}.` : "";
+  } else {
+    $("f-lab-texto").textContent = `Actívelo si la muestra sigue en la clínica: le recordamos en ${HORAS_LABORATORIO} horas.`;
+    $("f-recordar").textContent = ex ? `🔔 Se recordará ${cuando(ex)}.` : "";
+  }
 }
 async function guardarFormulario() {
-  const paciente = $("f-paciente").value.trim(), examen = $("f-examen").value.trim();
+  const paciente = $("f-paciente").value.trim(), examen = examenFormulario();
   const fecha = $("f-fecha").value || hoyISO();
-  if (!paciente || !examen) { $("f-error").textContent = "Escriba el paciente y el examen."; return; }
+  if (!paciente || !examen) { $("f-error").textContent = "Escriba el paciente y elija el examen."; return; }
   const boton = $("f-guardar");
   boton.disabled = true; boton.textContent = "Guardando…";
   try {
     await pedir("POST", "/api/examenes", {
       paciente, examen, propietario: $("f-propietario").value.trim(), nota: $("f-nota").value.trim(),
-      fecha_muestra: fecha, autor: nombre,
+      fecha_muestra: fecha, autor: nombre, sin_recoger: $("f-lab").checked,
     });
     $("hoja").classList.add("oculto");
     consultar(true);
   } catch (e) {
     $("f-error").textContent = "No se pudo guardar: " + e.message;
   } finally {
-    boton.disabled = false; boton.textContent = "Guardar y avisar";
+    boton.disabled = false; boton.textContent = "✔ Guardar y avisar";
   }
 }
 
@@ -253,10 +327,15 @@ function desconectar(ev) {
 }
 
 // ---------------------------------------------------------------- arranque
-$("tipos").innerHTML = TIPOS.map((t) => `<option value="${t}">`).join("");
 document.addEventListener("click", (ev) => {
   const k = ev.target.closest("[data-leido]")?.dataset.leido;
   if (k) marcarLeido(k);
+  const r = ev.target.closest("[data-recogido]")?.dataset.recogido;
+  if (r) marcarRecogido(r);
+  const t = ev.target.closest("[data-tipo]")?.dataset.tipo;
+  if (t) elegirTipo(t);
+  const p = ev.target.closest("[data-pestana]")?.dataset.pestana;
+  if (p) { pestana = p; pintar(); }
 });
 $("btn-conectar").onclick = conectar;
 $("nombre").addEventListener("keydown", (e) => { if (e.key === "Enter") conectar(); });
@@ -264,14 +343,19 @@ $("btn-cargar").onclick = () => abrirFormulario(false);
 $("btn-eco").onclick = () => abrirFormulario(true);
 $("f-cancelar").onclick = () => $("hoja").classList.add("oculto");
 $("f-guardar").onclick = guardarFormulario;
-$("f-examen").addEventListener("input", avisoRecordar);
+$("f-otro").addEventListener("input", avisoRecordar);
+$("f-lab").addEventListener("change", avisoRecordar);
 $("btn-desconectar").onclick = desconectar;
 $("btn-reducir").onclick = () => { reducidaHasta = Date.now() + REAPARECER_MS; pintar(); };
 $("pastilla").onclick = () => { reducidaHasta = 0; pintar(); };
 document.addEventListener("visibilitychange", () => { if (!document.hidden) consultar(); });
 setInterval(() => { if (reducidaHasta && Date.now() >= reducidaHasta) { reducidaHasta = 0; pintar(); } }, 30000);
 let diaActual = hoyISO();
-setInterval(() => { if (hoyISO() !== diaActual) { diaActual = hoyISO(); pintar(); } }, 60000);
+let ultimosHoy = "";
+setInterval(() => {  // al cambiar el día o al cumplirse las 7 horas de una muestra sin recoger
+  const ahora = porLeerHoy().map(([k]) => k).join(",");
+  if (hoyISO() !== diaActual || ahora !== ultimosHoy) { diaActual = hoyISO(); ultimosHoy = ahora; pintar(); }
+}, 30000);
 
 
 const codigoEnlace = limpiarCodigo(params.get("codigo") || "");

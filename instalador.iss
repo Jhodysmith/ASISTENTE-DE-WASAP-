@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\AsistenteVet"
 #endif
-#define Version "1.10.5"
+#define Version "1.10.6"
 
 [Setup]
 AppId={{6E0B5F4C-2C1A-4D38-9C7E-5A1F0B7D3E21}
@@ -23,11 +23,20 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; Requisitos: Windows 10 u 11 de 64 bits (con un mensaje claro si el equipo no los cumple).
+MinVersion=10.0
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoVersion={#Version}
+VersionInfoCompany=Vet Medical Bello
+VersionInfoProductVersion={#Version}
+VersionInfoDescription=Asistente de WhatsApp de la clínica
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
+Name: "firewall"; Description: "Permitir la conexión entre el asistente y los doctores en el firewall de Windows (recomendado; Windows pedirá permiso)"
 Name: "escritorio"; Description: "Crear un acceso directo en el escritorio"
 Name: "inicio"; Description: "Abrir el asistente al encender el computador"; Flags: unchecked
 
@@ -57,6 +66,18 @@ function AbrirTrasActualizar: Boolean;
 begin
   { La app se actualiza sola con /SILENT /ABRIR=1: al terminar se vuelve a abrir. }
   Result := WizardSilent and (ExpandConstant('{param:ABRIR|0}') = '1');
+end;
+
+procedure PermitirEnFirewall(Nombre, Programa: String);
+var
+  Codigo: Integer;
+begin
+  { Regla de entrada del firewall de Windows para que el asistente y los doctores se encuentren en el Wi-Fi.
+    Windows pide permiso (UAC); si se rechaza, la instalación sigue igual. }
+  ShellExec('runas', ExpandConstant('{sys}\cmd.exe'),
+    '/c netsh advfirewall firewall delete rule name="' + Nombre + '" & netsh advfirewall firewall add rule name="' +
+    Nombre + '" dir=in action=allow program="' + Programa + '" enable=yes profile=any',
+    '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;
 
 var
@@ -107,5 +128,7 @@ begin
     Clave := Trim(PaginaClave.Values[0]);
     if Clave <> '' then
       SaveStringToFile(ExpandConstant('{app}\clave_api.txt'), Clave, False);
+    if (not WizardSilent) and WizardIsTaskSelected('firewall') then
+      PermitirEnFirewall('Asistente Vet', ExpandConstant('{app}\AsistenteVet.exe'));
   end;
 end;

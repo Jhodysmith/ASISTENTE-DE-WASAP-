@@ -502,6 +502,36 @@ def descubrir(codigo: str, espera: float = 2.5) -> str:
                 continue
             if datos.startswith(RESPUESTA):
                 return f"{ip}:{datos[len(RESPUESTA):].decode(errors='ignore')}"
+    # Si el firewall de Windows o el router bloquean la difusión, se recorre la red (conexiones normales, que
+    # siempre están permitidas) buscando el asistente con ese código.
+    return buscar_en_la_red(codigo)
+
+
+def buscar_en_la_red(codigo: str, puertos: tuple[int, ...] | None = None) -> str:
+    """Prueba cada equipo de la red local (/24) en el puerto del asistente. Devuelve 'ip:puerto' o ''."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    puertos = puertos or (PUERTO, PUERTO + 1)
+    redes = {ip.rsplit(".", 1)[0] for ip in ips_locales()}
+    candidatos = [(f"{red}.{n}", p) for red in redes for n in range(1, 255) for p in puertos]
+
+    def abierto(destino):
+        try:
+            with socket.create_connection(destino, timeout=0.6):
+                return destino
+        except OSError:
+            return None
+
+    if not candidatos:
+        return ""
+    with ThreadPoolExecutor(max_workers=128) as hilos:
+        abiertos = [d for d in hilos.map(abierto, candidatos) if d]
+    for ip, puerto in abiertos:
+        try:
+            Cliente(f"{ip}:{puerto}", codigo).hola(espera=3)
+            return f"{ip}:{puerto}"
+        except ErrorRed:
+            continue
     return ""
 
 

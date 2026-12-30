@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.5"
+VERSION = "1.10.6"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -389,6 +389,7 @@ CAMPOS_MASCOTA = 6  # los primeros campos de CAMPOS_NUEVO son de la mascota; los
 OPCIONES_CONTROL = ["Consulta (primera vez)", "Revisión de control (seguimiento)"]
 OPCIONES_PARTICULAR = ["Sí, particular", "No"]
 SERVICIO_LECTURA = "Lectura de exámenes o informe de ecografía"
+EXT_IMAGEN = (".jpg", ".jpeg", ".png", ".webp")
 OPCIONES_LECTURA = ["Resultado de exámenes", "Informe de ecografía"]
 MAX_OPCIONES_ENCUESTA = 12  # límite de WhatsApp
 NUMEROS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
@@ -1505,8 +1506,8 @@ class Recepcion:
     def finalizar(self, e: dict, antes: list | None = None) -> Resultado:
         # Servicios con duración (consulta, vacunas…): antes de terminar se ofrecen los horarios libres.
         servicio = self.servicio_actual(e) or {}
-        if (self.agenda and "Horario solicitado" not in e["datos"] and e["datos"].get("Particular") != "No"
-                and servicio.get("flujo", "cita") != "datos"):  # lecturas/resultados: solo datos, sin cita
+        if (self.agenda and "Horario solicitado" not in e["datos"] and "Particular" not in e["datos"]
+                and servicio.get("flujo", "cita") != "datos"):  # exámenes y resultados: solo datos, sin cita
             duracion = self.agenda.duracion(servicio)
             if duracion:
                 return self.ofrecer_horarios(e, duracion, antes)
@@ -1983,6 +1984,14 @@ class Puente:
 
     def enviar_imagen(self, jid, ruta: str, pie: str = ""):
         self.ids_enviados.add(self.cliente.send_image(jid, ruta, caption=pie or None).ID)
+
+    def enviar_documento(self, jid, ruta: str, pie: str = ""):
+        import mimetypes
+
+        nombre = Path(ruta).name
+        tipo = mimetypes.guess_type(nombre)[0] or "application/octet-stream"
+        self.ids_enviados.add(self.cliente.send_document(jid, ruta, caption=pie or None, title=nombre,
+                                                         filename=nombre, mimetype=tipo).ID)
 
     def enviar_encuesta(self, jid, encuesta: "Encuesta"):
         mensaje = self.cliente.build_poll_vote_creation(encuesta.titulo, encuesta.opciones, VoteType.SINGLE)
@@ -3398,6 +3407,29 @@ class App:
                              text_color=ACENTO)
         return True
 
+    def enviar_resultados(self, clave: str, servicio: str, datos: dict, archivos: list[str]) -> bool:
+        """Exámenes particulares: envía al cliente el archivo del examen (sin agendar cita)."""
+        chat = self.chats.get(clave)
+        if chat is None:
+            return False
+        mascota = datos.get("Mascota") or datos.get("paciente") or "su mascota"
+        texto = (f"¡Hola, {primer_nombre(chat.nombre)}! 📄 Le enviamos el resultado de *{mascota}*. "
+                 "Si tiene alguna pregunta, con gusto le ayudamos 🐾")
+        ahora = datetime.now().strftime("%H:%M")
+        self.agregar(chat, Mensaje("negocio", texto, ahora))
+        self.envios.put(("texto", chat.jid, texto))
+        for ruta in archivos:
+            es_imagen = Path(ruta).suffix.lower() in EXT_IMAGEN
+            self.agregar(chat, Mensaje("negocio", f"{'🖼️' if es_imagen else '📎'} {Path(ruta).name}", ahora,
+                                       imagen=ruta if es_imagen else None))
+            self.envios.put(("archivo", chat.jid, (ruta, "")))
+        self.agregar(chat, Mensaje("sistema", f"📄 Resultado enviado: {servicio} · {len(archivos)} archivo"
+                                              f"{'s' if len(archivos) != 1 else ''}", ahora))
+        chat.respondido_en, chat.cierre_preguntado = time.time(), False
+        self.marcar_atendido(clave)
+        self.aviso.configure(text=f"📄 Resultado de {mascota} enviado a {chat.nombre} por WhatsApp", text_color=ACENTO)
+        return True
+
     def cambiar_agenda_llena(self):
         """Mientras esté activo (y solo por hoy), el saludo avisa que no hay agenda y ofrece otro día."""
         self.recepcion.menu["agenda_llena"] = datetime.now().date().isoformat() if self.interruptor_agenda.get() else ""
@@ -3467,6 +3499,12 @@ class App:
                 self.puente.enviar_encuesta(jid, contenido)
             elif tipo == "imagen":
                 self.puente.enviar_imagen(jid, str(contenido.archivo), contenido.pie)
+            elif tipo == "archivo":  # resultados de exámenes: imagen o documento (PDF, Word…)
+                ruta, pie = contenido
+                if Path(ruta).suffix.lower() in EXT_IMAGEN:
+                    self.puente.enviar_imagen(jid, ruta, pie)
+                else:
+                    self.puente.enviar_documento(jid, ruta, pie)
             else:
                 self.puente.enviar(jid, contenido)
         except Exception as e:  # noqa: BLE001 - se muestra al usuario
@@ -4404,7 +4442,60 @@ class Burbuja(ctk.CTkToplevel):
             y = abajo + 4
         y += 12
 
+        self.archivos: list[str] = []
+        self.es_resultado = self.datos.get("Particular") == "Sí" and not solicitud["urgente"]
+        if self.es_resultado:  # examen particular: solo se carga el archivo y se envía (sin cita)
+            texto(X, y, "📎  Archivo del examen (PDF o imagen)", 10, "#98A2B3", "bold")
+            y += 14
+            color_aqui = fondo_en(X + 2, y + 2)
+            ctk.CTkButton(self, text="📎  Cargar archivo…", width=170, height=42, corner_radius=14, font=fuente(13),
+                          fg_color=self.CAJA, bg_color=color_aqui, hover_color=mezclar(self.color, self.CAJA, 0.3),
+                          border_color=mezclar(self.color, self.FONDO, 0.3), border_width=2, text_color="white",
+                          command=self.cargar_archivo).place(x=X, y=y)
+            self.aviso = texto(X + 184, y + 21, "Aún no hay archivo", 10, "#98A2B3", "bold",
+                               ancho=W - M - 36 - (X + 184))
+            y += 48 + 16
+            ctk.CTkButton(self, text="Enviar al cliente   ›", width=W - M - 30 - X, height=50, corner_radius=25,
+                          font=fuente(15, "bold"), fg_color=self.BOTON,
+                          hover_color=mezclar(self.color, self.BOTON, 0.35), border_width=2,
+                          border_color=self.claro, text_color="white", bg_color=fondo_en(X + 2, y + 2),
+                          command=self.enviar).place(x=X, y=y)
+        else:
+            self._crear_agenda(X, y, W, M, texto, fondo_en)
+        estilo_link = dict(height=34, corner_radius=17, font=fuente(12), fg_color=self.FONDO, bg_color=self.FONDO,
+                           hover_color="#1D2939", text_color="#D0D5DD", border_width=1, border_color="#344054")
+        y_links = centro_emblema[1] + 88 + 14
+        for i, (texto_boton, accion) in enumerate((("💬  Abrir chat", self.abrir_chat),
+                                                    ("↩  Echar para atrás", self.echar_atras))):
+            x0, y0 = centro_emblema[0] - 80, y_links + 42 * i
+            color_aqui = fondo_en(x0 + 2, y0 + 2)
+            ctk.CTkButton(self, text=texto_boton, width=160, command=accion,
+                          **{**estilo_link, "bg_color": color_aqui, "fg_color": color_aqui}).place(x=x0, y=y0)
+        self.bind("<Map>", lambda _e: self.lift())
+
+    def cargar_archivo(self):
+        rutas = filedialog.askopenfilenames(parent=self, title="Archivo del examen", filetypes=[
+            ("Exámenes (PDF, imágenes, Word)", "*.pdf *.jpg *.jpeg *.png *.webp *.doc *.docx"), ("Todos", "*.*")])
+        if not rutas:
+            return
+        self.archivos = list(rutas)
+        nombres = ", ".join(Path(r).name for r in self.archivos)
+        self.lienzo.itemconfigure(self.aviso, text=f"✓ {nombres[:80]}", fill="#6CE9A6")
+        self.traer_al_frente()
+
+    def enviar(self):
+        if not self.archivos:
+            self.lienzo.itemconfigure(self.aviso, text="⚠ Cargue el archivo del examen", fill="#FDA29B")
+            return
+        if not self.app.enviar_resultados(self.clave, self.servicio, self.datos, self.archivos):
+            self.lienzo.itemconfigure(self.aviso, text="⚠ La conversación ya se finalizó", fill="#FDA29B")
+            return
+        self.agendada = True
+        self.cerrar()
+
+    def _crear_agenda(self, X, y, W, M, texto, fondo_en):
         # Fecha y hora de la cita.
+        app = self.app
         texto(X, y, "📅  Fecha", 10, "#98A2B3", "bold")
         texto(X + 182, y, "🕒  Hora", 10, "#98A2B3", "bold")
         y += 14
@@ -4429,16 +4520,6 @@ class Burbuja(ctk.CTkToplevel):
                       font=fuente(15, "bold"), fg_color=self.BOTON, hover_color=mezclar(self.color, self.BOTON, 0.35),
                       border_width=2, border_color=self.claro, text_color="white", bg_color=fondo_en(X + 2, y + 2),
                       command=self.agendar).place(x=X, y=y)
-        estilo_link = dict(height=34, corner_radius=17, font=fuente(12), fg_color=self.FONDO, bg_color=self.FONDO,
-                           hover_color="#1D2939", text_color="#D0D5DD", border_width=1, border_color="#344054")
-        y_links = centro_emblema[1] + 88 + 14
-        for i, (texto_boton, accion) in enumerate((("💬  Abrir chat", self.abrir_chat),
-                                                    ("↩  Echar para atrás", self.echar_atras))):
-            x0, y0 = centro_emblema[0] - 80, y_links + 42 * i
-            color_aqui = fondo_en(x0 + 2, y0 + 2)
-            ctk.CTkButton(self, text=texto_boton, width=160, command=accion,
-                          **{**estilo_link, "bg_color": color_aqui, "fg_color": color_aqui}).place(x=x0, y=y0)
-        self.bind("<Map>", lambda _e: self.lift())
 
     def _fila_copiable(self, elementos: list, fondo_fila, icono, valor: str):
         """Resalta la fila al pasar el mouse y copia su valor al tocarla."""

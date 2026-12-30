@@ -135,6 +135,25 @@ def fecha_recordar(examen: str, fecha_muestra: str) -> str:
     return (date.fromisoformat(fecha_muestra) + timedelta(days=dias_para_recordar(examen))).isoformat()
 
 
+DIAS_MIN, DIAS_MAX = 1, 10  # tiempo que el doctor puede elegir para que se le recuerde la lectura
+
+
+def dias_validos(valor) -> int | None:
+    """Días elegidos a mano (1 a 10), o None si no se eligieron o no son válidos."""
+    if isinstance(valor, bool):
+        return None
+    try:
+        n = int(valor)
+    except (TypeError, ValueError):
+        return None
+    return n if DIAS_MIN <= n <= DIAS_MAX else None
+
+
+def dias_examen(e: dict) -> int:
+    """Días para recordar este examen: los elegidos a mano o, si no, los de su tipo."""
+    return dias_validos(e.get("dias_recordar")) or dias_para_recordar(e.get("examen", ""))
+
+
 def nuevo_codigo() -> str:
     c = "".join(secrets.choice(ALFABETO) for _ in range(8))
     return f"{c[:4]}-{c[4:]}"
@@ -162,13 +181,19 @@ def fecha_corta(iso: str) -> str:
 
 
 def nuevo_examen(paciente: str, examen: str, fecha_muestra: str, autor: str, propietario: str = "",
-                 nota: str = "", **extra) -> dict:
+                 nota: str = "", dias_recordar=None, **extra) -> dict:
+    """Si se eligen `dias_recordar` (1 a 10), la lectura se recuerda esos días después de registrarlo (hoy);
+    si no, según el tipo de examen y la fecha de la muestra."""
     examen = (examen or "").strip()
     datos = {"id": secrets.token_hex(6), "paciente": (paciente or "").strip(), "examen": examen,
              "propietario": (propietario or "").strip(), "nota": (nota or "").strip(), "fecha_muestra": fecha_muestra,
              "recordar": fecha_recordar(examen, fecha_muestra), "estado": "pendiente", "creado_por": autor,
              "creado": int(time.time() * 1000)}
     datos.update({k: v for k, v in extra.items() if v not in (None, "")})
+    dias = dias_validos(dias_recordar)
+    if dias:
+        datos["dias_recordar"] = dias
+        datos["recordar"] = (date.today() + timedelta(days=dias)).isoformat()
     return datos
 
 
@@ -412,7 +437,7 @@ class Servidor:
                 return False
             hoy = date.today().isoformat()
             e.update(sin_recoger=False, recogido_por=autor, recogido_en=ahora_ms(),
-                     recordar=fecha_recordar(e.get("examen", ""), hoy))
+                     recordar=(date.today() + timedelta(days=dias_examen(e))).isoformat())
             self._cambio()
             return True
 
@@ -610,7 +635,7 @@ class _Manejador(BaseHTTPRequestHandler):
                 self._responder(400, {"error": "Faltan el paciente o el examen"})
                 return
             e = nuevo_examen(paciente[:80], examen[:80], fecha, autor, str(d.get("propietario", ""))[:80],
-                             str(d.get("nota", ""))[:300])
+                             str(d.get("nota", ""))[:300], dias_recordar=dias_validos(d.get("dias_recordar")))
             if id_examen:
                 e["id"] = id_examen
             if d.get("sin_recoger") is True:
@@ -736,11 +761,12 @@ class Cliente:
         return self._pedir("GET", f"/api/estado?desde={desde}", espera=espera)
 
     def agregar(self, paciente, examen, fecha_muestra, autor, propietario="", nota="", id_examen=None,
-                sin_recoger=False, urgente=False):
+                sin_recoger=False, urgente=False, dias_recordar=None):
         return self._pedir("POST", "/api/examenes", {"paciente": paciente, "examen": examen, "fecha_muestra": fecha_muestra,
                                                      "autor": autor, "propietario": propietario, "nota": nota,
                                                      "id": id_examen, "sin_recoger": bool(sin_recoger),
-                                                     "urgente": bool(urgente)})
+                                                     "urgente": bool(urgente),
+                                                     "dias_recordar": dias_validos(dias_recordar)})
 
     def marcar_recogido(self, id_examen: str, autor: str):
         return self._pedir("POST", "/api/recogido", {"id": id_examen, "autor": autor})

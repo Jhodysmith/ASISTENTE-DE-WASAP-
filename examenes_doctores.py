@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import messagebox
 
@@ -24,7 +24,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -178,6 +178,24 @@ def leer_fecha(texto: str) -> str | None:
 
 def cuando_recordar(examen: str) -> str:
     return "a los 10 días (resultado demorado)" if nx.dias_para_recordar(examen) == 10 else "al día siguiente (máx. 24 h)"
+
+
+def texto_dias(n: int) -> str:
+    return "1 día (24 h)" if n == 1 else f"{n} días"
+
+
+DIAS_SEMANA = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def fecha_bonita(iso: str) -> str:
+    try:
+        d = date.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return iso or ""
+    corta = nx.fecha_corta(iso)
+    larga = f"{DIAS_SEMANA[d.weekday()]} {d.day} {MESES[d.month - 1]}"
+    return larga if corta == d.strftime("%d/%m") else f"{corta} ({larga})"
 
 
 # ---------------------------------------------------------------- estilo
@@ -407,6 +425,25 @@ class Formulario(ctk.CTkToplevel):
         for texto, dias in (("Ayer", 1), ("Hoy", 0)):
             boton(fila_fecha, texto, ACENTO, lambda d=dias: self.poner_fecha(d), solido=False, alto=44,
                   width=64).pack(side="right", padx=(8, 0))
+
+        # Cuándo recordar la lectura (1 a 10 días desde que se registra; por defecto, según el tipo de examen)
+        etiqueta("RECORDAR LA LECTURA EN")
+        fila_dias = ctk.CTkFrame(cuerpo, fg_color=PANEL_2, corner_radius=14, border_width=1, border_color=BORDE)
+        fila_dias.pack(fill="x", padx=14)
+        self.dias, self.dias_elegidos = 1, False
+        self.menos = boton(fila_dias, "−", ACENTO, lambda: self.cambiar_dias(-1), solido=False, alto=40, width=48,
+                           font=fuente(18, "bold"))
+        self.menos.pack(side="left", padx=8, pady=8)
+        self.texto_dias = ctk.CTkLabel(fila_dias, text="", font=fuente(15, "bold"), text_color=TEXTO)
+        self.texto_dias.pack(side="left", fill="x", expand=True)
+        self.mas = boton(fila_dias, "+", ACENTO, lambda: self.cambiar_dias(1), solido=False, alto=40, width=48,
+                         font=fuente(18, "bold"))
+        self.mas.pack(side="right", padx=8, pady=8)
+        ctk.CTkLabel(cuerpo, text="Mínimo 24 horas, máximo 10 días, contados desde hoy.", font=fuente(11),
+                     text_color=SUAVE).pack(anchor="w", padx=16, pady=(4, 0))
+        for w in (self.campos["fecha"],):
+            w.bind("<KeyRelease>", lambda _e: self.actualizar_aviso(), add="+")
+
         campo("nota", "NOTA", "Opcional")
 
         # Urgente
@@ -439,7 +476,20 @@ class Formulario(ctk.CTkToplevel):
             self.otro.focus()
         else:
             self.otro.pack_forget()
+        if not self.dias_elegidos:  # mientras no lo cambien a mano, sigue al tipo de examen
+            self.dias = nx.dias_para_recordar(self.nombre_examen() or tipo)
         self.actualizar_aviso()
+
+    def cambiar_dias(self, paso: int):
+        self.dias = max(nx.DIAS_MIN, min(nx.DIAS_MAX, self.dias + paso))
+        self.dias_elegidos = True
+        self.actualizar_aviso()
+
+    def fecha_aviso(self, examen: str) -> str:
+        from datetime import timedelta
+        if self.dias_elegidos:
+            return (date.today() + timedelta(days=self.dias)).isoformat()
+        return nx.fecha_recordar(examen, leer_fecha(self.campos["fecha"].get()) or date.today().isoformat())
 
     def poner_fecha(self, dias: int):
         from datetime import timedelta
@@ -452,9 +502,17 @@ class Formulario(ctk.CTkToplevel):
 
     def actualizar_aviso(self):
         examen = self.nombre_examen()
-        self.aviso.configure(text=("🚨 Urgente: aparece de inmediato en la alerta de los doctores." if
-                                   self.urgente.get() else f"🔔 Se recordará {cuando_recordar(examen)}.")
-                             if examen else "")
+        if not self.dias_elegidos and examen:
+            self.dias = nx.dias_para_recordar(examen)
+        self.texto_dias.configure(text=f"🔔  {texto_dias(self.dias)}")
+        self.menos.configure(state="normal" if self.dias > nx.DIAS_MIN else "disabled")
+        self.mas.configure(state="normal" if self.dias < nx.DIAS_MAX else "disabled")
+        if not examen:
+            self.aviso.configure(text="")
+        elif self.urgente.get():
+            self.aviso.configure(text="🚨 Urgente: aparece de inmediato en la alerta de los doctores.")
+        else:
+            self.aviso.configure(text=f"🔔 Se recordará la lectura {fecha_bonita(self.fecha_aviso(examen))}.")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.nombre_examen()
@@ -469,10 +527,11 @@ class Formulario(ctk.CTkToplevel):
         self.mostrar_error("")
         datos = (paciente, examen, fecha, self.app.autor, self.campos["propietario"].get(), self.campos["nota"].get())
         urgente = bool(self.urgente.get())
+        dias = self.dias if self.dias_elegidos else None
 
         def subir():
             try:
-                self.app.vigia.cliente().agregar(*datos, urgente=urgente)
+                self.app.vigia.cliente().agregar(*datos, urgente=urgente, dias_recordar=dias)
                 self.app.eventos.put(("guardado", (self, "")))
             except nx.ErrorRed as e:
                 self.app.eventos.put(("guardado", (self, str(e))))
@@ -1008,7 +1067,7 @@ class App:
     def marcar_recogido(self, k: str):
         e = self.examenes.get(k, {})
         self._enviar(k, {"sin_recoger": False,
-                         "recordar": nx.fecha_recordar(e.get("examen", ""), date.today().isoformat())},
+                         "recordar": (date.today() + timedelta(days=nx.dias_examen(e))).isoformat()},
                      lambda c: c.marcar_recogido(k, self.autor))
 
     def refrescar(self):

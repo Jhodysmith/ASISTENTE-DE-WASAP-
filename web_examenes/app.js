@@ -28,6 +28,9 @@ let alertaAbierta = false;
 // ---------------------------------------------------------------- utilidades
 const normalizar = (t) => (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const diasParaRecordar = (examen) => (/citolog|patolog|biops|histopat/.test(normalizar(examen)) ? 10 : 1);
+const DIAS_MIN = 1, DIAS_MAX = 10;  // tiempo que se puede elegir para recordar la lectura
+const diasExamen = (e) => (e.dias_recordar >= DIAS_MIN && e.dias_recordar <= DIAS_MAX ? e.dias_recordar : diasParaRecordar(e.examen || ""));
+let diasForm = 1, diasElegidos = false;
 const hoyISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 function sumarDias(iso, n) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
 function fechaCorta(iso) {
@@ -227,7 +230,7 @@ function pintarAlerta(hoy) {
 
 async function marcarRecogido(k) {
   if (!examenes[k]) return;
-  examenes[k] = { ...examenes[k], sin_recoger: false, recordar: sumarDias(hoyISO(), diasParaRecordar(examenes[k].examen)) };
+  examenes[k] = { ...examenes[k], sin_recoger: false, recordar: sumarDias(hoyISO(), diasExamen(examenes[k])) };
   pintar();
   try {
     await pedir("POST", "/api/recogido", { id: k, autor: nombre });
@@ -283,6 +286,7 @@ function abrirFormulario(ecografia) {
   for (const id of ["f-paciente", "f-propietario", "f-nota", "f-otro"]) $(id).value = "";
   $("f-urgente").checked = false;
   $("f-fecha").value = hoyISO();
+  diasElegidos = false;
   $("f-error").textContent = "";
   elegirTipo(ecografia ? "Ecografía" : "");
   $("hoja").classList.remove("oculto");
@@ -297,10 +301,26 @@ function elegirTipo(t) {
 }
 const examenFormulario = () => (tipoElegido === "Otro" ? $("f-otro").value.trim() : tipoElegido);
 const urgenteForm = () => $("f-urgente").checked;
+function cuandoTexto(iso) {
+  const corta = fechaCorta(iso);
+  if (corta === "hoy" || corta === "mañana") return `${corta} (${fechaLarga(iso)})`;
+  const dia = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"][new Date(iso + "T12:00:00").getDay()];
+  return `el ${dia} ${fechaLarga(iso)}`;
+}
+function cambiarDias(paso) {
+  diasForm = Math.max(DIAS_MIN, Math.min(DIAS_MAX, diasForm + paso));
+  diasElegidos = true;
+  avisoRecordar();
+}
 function avisoRecordar() {
   const ex = examenFormulario();
-  const cuando = (x) => (diasParaRecordar(x) === 10 ? "a los 10 días (resultado demorado)" : "al día siguiente (máx. 24 h)");
-  $("f-recordar").textContent = ex ? (urgenteForm() ? "🚨 Urgente: aparece de inmediato en la alerta de los doctores." : `🔔 Se recordará ${cuando(ex)}.`) : "";
+  if (!diasElegidos) diasForm = diasParaRecordar(ex || tipoElegido || "");
+  $("f-dias").textContent = "🔔 " + (diasForm === 1 ? "1 día (24 h)" : `${diasForm} días`);
+  $("f-menos").disabled = diasForm <= DIAS_MIN;
+  $("f-mas").disabled = diasForm >= DIAS_MAX;
+  const fecha = diasElegidos ? sumarDias(hoyISO(), diasForm) : sumarDias($("f-fecha").value || hoyISO(), diasParaRecordar(ex));
+  $("f-recordar").textContent = ex ? (urgenteForm() ? "🚨 Urgente: aparece de inmediato en la alerta de los doctores."
+    : `🔔 Se recordará la lectura ${cuandoTexto(fecha)}.`) : "";
 }
 async function guardarFormulario() {
   const paciente = $("f-paciente").value.trim(), examen = examenFormulario();
@@ -312,6 +332,7 @@ async function guardarFormulario() {
     await pedir("POST", "/api/examenes", {
       paciente, examen, propietario: $("f-propietario").value.trim(), nota: $("f-nota").value.trim(),
       fecha_muestra: fecha, autor: nombre, urgente: $("f-urgente").checked,
+      dias_recordar: diasElegidos ? diasForm : null,
     });
     $("hoja").classList.add("oculto");
     consultar(true);
@@ -383,6 +404,9 @@ $("btn-eco").onclick = () => abrirFormulario(true);
 $("f-cancelar").onclick = () => $("hoja").classList.add("oculto");
 $("f-guardar").onclick = guardarFormulario;
 $("f-otro").addEventListener("input", avisoRecordar);
+$("f-menos").addEventListener("click", () => cambiarDias(-1));
+$("f-mas").addEventListener("click", () => cambiarDias(1));
+$("f-fecha").addEventListener("change", avisoRecordar);
 $("f-urgente").addEventListener("change", avisoRecordar);
 $("btn-desconectar").onclick = desconectar;
 $("btn-reducir").onclick = () => { alertaAbierta = false; pintar(); };

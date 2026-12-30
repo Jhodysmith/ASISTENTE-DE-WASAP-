@@ -34,7 +34,7 @@ import time
 import tkinter as tk
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
@@ -163,7 +163,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.11"
+VERSION = "1.10.12"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -5115,9 +5115,26 @@ class DialogoExamenes(ctk.CTkToplevel):
                 anchor="w", padx=18, pady=(10, 1))
             self.campos[clave] = ctk.CTkEntry(formulario, placeholder_text=ayuda, **caja)
             self.campos[clave].pack(fill="x", padx=18)
+        # Cuándo recordar la lectura: 1 a 10 días desde hoy (por defecto, según el tipo de examen)
+        ctk.CTkLabel(formulario, text="Recordar la lectura en", font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+            anchor="w", padx=18, pady=(10, 1))
+        fila_dias = ctk.CTkFrame(formulario, fg_color=PANEL, corner_radius=10, border_width=1, border_color=NEON_SUAVE)
+        fila_dias.pack(fill="x", padx=18)
+        self.dias, self.dias_elegidos = 1, False
+        estilo_paso = dict(width=40, height=32, corner_radius=16, font=fuente(16, "bold"), fg_color="transparent",
+                           hover_color=PANEL_2, text_color=ACENTO, border_width=1, border_color=NEON_SUAVE)
+        self.menos = ctk.CTkButton(fila_dias, text="−", command=lambda: self.cambiar_dias(-1), **estilo_paso)
+        self.menos.pack(side="left", padx=6, pady=6)
+        self.texto_dias = ctk.CTkLabel(fila_dias, text="", font=fuente(13, "bold"), text_color=TEXTO)
+        self.texto_dias.pack(side="left", fill="x", expand=True)
+        self.mas = ctk.CTkButton(fila_dias, text="+", command=lambda: self.cambiar_dias(1), **estilo_paso)
+        self.mas.pack(side="right", padx=6, pady=6)
+        ctk.CTkLabel(formulario, text="Mínimo 24 horas, máximo 10 días, desde hoy.", font=fuente(10),
+                     text_color=TEXTO_SUAVE).pack(anchor="w", padx=18)
         for campo in self.campos.values():
             campo.bind("<Return>", lambda _e: self.guardar())
         self.campos["fecha"].insert(0, datetime.now().strftime("%d/%m/%Y"))
+        self.campos["fecha"].bind("<KeyRelease>", lambda _e: self.aviso_recordar(), add="+")
         self.urgente = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(formulario, text="🚨 Examen URGENTE", variable=self.urgente,
                         command=self.aviso_recordar, font=fuente(12), text_color=TEXTO, fg_color="#DC2626",
@@ -5131,11 +5148,37 @@ class DialogoExamenes(ctk.CTkToplevel):
         self.lista.pack(side="left", fill="both", expand=True, padx=(8, 16), pady=16)
         self.pintar()
 
+    def cambiar_dias(self, paso: int):
+        self.dias = max(rx.DIAS_MIN, min(rx.DIAS_MAX, self.dias + paso))
+        self.dias_elegidos = True
+        self.aviso_recordar()
+
     def aviso_recordar(self):
         examen = self.examen.get().strip()
-        dias = rx.dias_para_recordar(examen)
-        self.recordar.configure(text=(f"🔔 Se recordará a los doctores {'a los 10 días' if dias == 10 else 'al día siguiente'}"
-                                      if examen else ""))
+        if not self.dias_elegidos:
+            self.dias = rx.dias_para_recordar(examen)
+        if hasattr(self, "texto_dias"):
+            self.texto_dias.configure(text=f"🔔  {'1 día (24 h)' if self.dias == 1 else f'{self.dias} días'}")
+            self.menos.configure(state="normal" if self.dias > rx.DIAS_MIN else "disabled")
+            self.mas.configure(state="normal" if self.dias < rx.DIAS_MAX else "disabled")
+        if not examen:
+            self.recordar.configure(text="")
+            return
+        if self.urgente.get():
+            self.recordar.configure(text="🚨 Urgente: les aparece de inmediato a los doctores")
+            return
+        if self.dias_elegidos:
+            fecha = (datetime.now().date() + timedelta(days=self.dias)).isoformat()
+        else:
+            try:
+                muestra = datetime.strptime(self.campos["fecha"].get().strip(), "%d/%m/%Y").date().isoformat()
+            except ValueError:
+                muestra = datetime.now().date().isoformat()
+            fecha = rx.fecha_recordar(examen, muestra)
+        d, corta = datetime.fromisoformat(fecha), rx.fecha_corta(fecha)
+        dia = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")[d.weekday()]
+        cuando = f"{corta} ({d:%d/%m/%Y})" if corta in ("hoy", "mañana") else f"el {dia} {d:%d/%m/%Y}"
+        self.recordar.configure(text=f"🔔 Se recordará a los doctores {cuando}")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.examen.get().strip()
@@ -5153,7 +5196,7 @@ class DialogoExamenes(ctk.CTkToplevel):
         if servidor is None:
             return
         nuevo = rx.nuevo_examen(paciente, examen, fecha, "Recepción", self.campos["propietario"].get(),
-                                self.campos["nota"].get())
+                                self.campos["nota"].get(), dias_recordar=self.dias if self.dias_elegidos else None)
         if self.urgente.get():
             nuevo["urgente"] = True
         servidor.agregar(nuevo)
@@ -5162,6 +5205,7 @@ class DialogoExamenes(ctk.CTkToplevel):
         for clave in ("paciente", "propietario", "nota"):
             self.campos[clave].delete(0, "end")
         self.examen.set("")
+        self.dias_elegidos = False
         self.aviso_recordar()
 
     def borrar(self, k: str, e: dict):

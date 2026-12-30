@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.8"
+VERSION = "1.10.9"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -4906,42 +4906,47 @@ class DialogoExamenes(ctk.CTkToplevel):
             anchor="w", padx=18, pady=(16, 2))
         ctk.CTkLabel(izquierda, text="Les llega a los doctores y se les recuerda el día de leerlo.", font=fuente(11),
                      text_color=TEXTO_SUAVE, wraplength=290, justify="left").pack(anchor="w", padx=18)
+        # El botón va fijo abajo (siempre visible); los campos encima, con desplazamiento si la ventana es baja.
+        self.boton = ctk.CTkButton(izquierda, text="✔  Guardar y enviar a los doctores", height=44, corner_radius=22,
+                                   font=fuente(14, "bold"), fg_color=RELLENO, hover_color=RELLENO_HOVER,
+                                   text_color="white", command=self.guardar)
+        self.boton.pack(fill="x", padx=18, pady=(8, 16), side="bottom")
+        formulario = ctk.CTkScrollableFrame(izquierda, fg_color="transparent")
+        formulario.pack(fill="both", expand=True, padx=0, pady=(4, 0))
         caja = dict(height=36, corner_radius=10, fg_color=PANEL, border_color=NEON_SUAVE, text_color=TEXTO,
                     font=fuente(13))
         self.campos: dict[str, ctk.CTkEntry] = {}
         for clave, etiqueta, ayuda in (("paciente", "Paciente (mascota) *", "Ej. Luna"),
                                        ("propietario", "Propietario", "Opcional")):
-            ctk.CTkLabel(izquierda, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+            ctk.CTkLabel(formulario, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
                 anchor="w", padx=18, pady=(10, 1))
-            self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
+            self.campos[clave] = ctk.CTkEntry(formulario, placeholder_text=ayuda, **caja)
             self.campos[clave].pack(fill="x", padx=18)
-        ctk.CTkLabel(izquierda, text="Examen *", font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+        ctk.CTkLabel(formulario, text="Examen *", font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
             anchor="w", padx=18, pady=(10, 1))
-        self.examen = ctk.CTkComboBox(izquierda, values=rx.TIPOS_EXAMEN, height=36, corner_radius=10, fg_color=PANEL,
+        self.examen = ctk.CTkComboBox(formulario, values=rx.TIPOS_EXAMEN, height=36, corner_radius=10, fg_color=PANEL,
                                       border_color=NEON_SUAVE, button_color=NEON_SUAVE, text_color=TEXTO,
                                       font=fuente(13), command=lambda _v: self.aviso_recordar())
         self.examen.set("")
         self.examen.pack(fill="x", padx=18)
         self.examen.bind("<KeyRelease>", lambda _e: self.aviso_recordar())
         for clave, etiqueta, ayuda in (("fecha", "Fecha de la muestra", "dd/mm/aaaa"), ("nota", "Nota", "Opcional")):
-            ctk.CTkLabel(izquierda, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
+            ctk.CTkLabel(formulario, text=etiqueta, font=fuente(11, "bold"), text_color=TEXTO_SUAVE).pack(
                 anchor="w", padx=18, pady=(10, 1))
-            self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
+            self.campos[clave] = ctk.CTkEntry(formulario, placeholder_text=ayuda, **caja)
             self.campos[clave].pack(fill="x", padx=18)
+        for campo in self.campos.values():
+            campo.bind("<Return>", lambda _e: self.guardar())
         self.campos["fecha"].insert(0, datetime.now().strftime("%d/%m/%Y"))
         self.urgente = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(izquierda, text="🚨 Examen URGENTE (sale de inmediato a los doctores)", variable=self.urgente,
+        ctk.CTkCheckBox(formulario, text="🚨 Examen URGENTE", variable=self.urgente,
                         command=self.aviso_recordar, font=fuente(12), text_color=TEXTO, fg_color="#DC2626",
                         hover_color="#B91C1C", border_color=NEON_SUAVE).pack(anchor="w", padx=18, pady=(12, 0))
-        self.recordar = ctk.CTkLabel(izquierda, text="", font=fuente(11), text_color=ACENTO, wraplength=290,
+        self.recordar = ctk.CTkLabel(formulario, text="", font=fuente(11), text_color=ACENTO, wraplength=290,
                                      justify="left")
         self.recordar.pack(anchor="w", padx=18, pady=(8, 0))
-        self.error = ctk.CTkLabel(izquierda, text="", font=fuente(11), text_color=legible("#F97066"), wraplength=290)
+        self.error = ctk.CTkLabel(formulario, text="", font=fuente(11), text_color=legible("#F97066"), wraplength=290)
         self.error.pack(anchor="w", padx=18)
-        self.boton = ctk.CTkButton(izquierda, text="Guardar y avisar", height=40, corner_radius=20,
-                                   font=fuente(14, "bold"), fg_color=RELLENO, hover_color=RELLENO_HOVER,
-                                   text_color="white", command=self.guardar)
-        self.boton.pack(fill="x", padx=18, pady=(6, 16), side="bottom")
         self.lista = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.lista.pack(side="left", fill="both", expand=True, padx=(8, 16), pady=16)
         self.pintar()

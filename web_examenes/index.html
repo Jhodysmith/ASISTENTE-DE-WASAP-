@@ -65,6 +65,8 @@
   .btn-recogido { background: color-mix(in srgb, var(--naranja) 12%, var(--panel)); color: var(--naranja);
     border: 1px solid color-mix(in srgb, var(--naranja) 55%, var(--panel)); padding: 8px 12px; border-radius: 20px;
     font-weight: 700; white-space: nowrap; font-size: 13px; }
+  .btn-quitar { background: none; color: var(--suave); font-size: 12px; padding: 2px 0; }
+  .btn-quitar:hover { color: var(--rojo); }
   .vacio { color: var(--suave); text-align: center; padding: 26px 0; }
   .vacio div { font-size: 34px; }
   label { display: block; font-size: 11px; font-weight: 700; color: var(--suave); margin: 14px 0 5px; letter-spacing: .3px; }
@@ -181,10 +183,6 @@
       <div class="lab" style="--naranja: var(--urgente)">
         <label class="interruptor"><input type="checkbox" id="f-urgente"> 🚨 Examen URGENTE</label>
         <div class="texto">Sale de inmediato y de primero en la alerta, en rojo.</div>
-      </div>
-      <div class="lab" style="margin-top:10px">
-        <label class="interruptor"><input type="checkbox" id="f-lab"> ⏳ Aún no se lo lleva el laboratorio</label>
-        <div class="texto" id="f-lab-texto"></div>
       </div>
       <div class="aviso-recordar" id="f-recordar"></div>
     </div>

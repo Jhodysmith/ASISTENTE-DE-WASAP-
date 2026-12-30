@@ -11,6 +11,8 @@ import ctypes
 import json
 import os
 import queue
+import re
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -22,12 +24,41 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
 CACHE = DATOS / "examenes.json"  # última lista recibida: la alerta sale aunque no haya internet al encender
 CARPETA = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+# Las versiones nuevas se publican en GitHub (publicaciones "examenes-vX.Y.Z").
+URL_VERSIONES = os.environ.get("EXAMENES_ACTUALIZACIONES_URL",
+                               "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases?per_page=30")
+
+
+def version_tupla(texto: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", texto)[:3])
+
+
+def buscar_actualizacion() -> tuple[str, str] | None:
+    """(versión, enlace del instalador) si en GitHub hay una versión de Exámenes Vet más nueva que esta."""
+    import urllib.request
+
+    pedido = urllib.request.Request(URL_VERSIONES, headers={"Accept": "application/vnd.github+json",
+                                                           "User-Agent": "ExamenesVet"})
+    with urllib.request.urlopen(pedido, timeout=20) as respuesta:
+        publicaciones = json.load(respuesta)
+    mejor = None
+    for p in publicaciones if isinstance(publicaciones, list) else [publicaciones]:
+        etiqueta = str(p.get("tag_name", ""))
+        if not etiqueta.startswith("examenes-v"):
+            continue
+        exe = next((a["browser_download_url"] for a in p.get("assets", [])
+                    if a.get("name", "").lower().startswith("instalar_examenesvet")), None)
+        if exe and (mejor is None or version_tupla(etiqueta) > version_tupla(mejor[0])):
+            mejor = (etiqueta.removeprefix("examenes-v"), exe)
+    if mejor and version_tupla(mejor[0]) > version_tupla(VERSION):
+        return mejor
+    return None
 
 FONDO, PANEL, PANEL_2, PANEL_3 = "#F3F6FB", "#FFFFFF", "#EEF2F8", "#E2E8F2"
 TEXTO, SUAVE, BORDE = "#0F1B2D", "#5B6B82", "#D5DDEA"
@@ -141,8 +172,9 @@ def boton(padre, texto: str, color: str, comando, solido: bool = True, alto: int
     else:
         estilo = dict(fg_color=mezclar(PANEL, color, 0.12), hover_color=mezclar(PANEL, color, 0.26), text_color=color,
                       border_width=1, border_color=mezclar(PANEL, color, 0.55))
+    letra = extra.pop("font", None) or fuente(13, "bold")
     estilo.update(extra)
-    return ctk.CTkButton(padre, text=texto, height=alto, corner_radius=alto // 2, font=fuente(13, "bold"),
+    return ctk.CTkButton(padre, text=texto, height=alto, corner_radius=alto // 2, font=letra,
                          command=comando, **estilo)
 
 
@@ -347,19 +379,6 @@ class Formulario(ctk.CTkToplevel):
         ctk.CTkLabel(urg, text="Sale de inmediato y de primero en la alerta, en rojo.", font=fuente(11),
                      text_color=mezclar(URGENTE, TEXTO, 0.3)).pack(anchor="w", padx=14, pady=(0, 12))
 
-        # Aún no lo recoge el laboratorio
-        lab = ctk.CTkFrame(cuerpo, fg_color=mezclar(PANEL, NARANJA, 0.08), corner_radius=14, border_width=1,
-                           border_color=mezclar(PANEL, NARANJA, 0.4))
-        lab.pack(fill="x", padx=14, pady=(10, 4))
-        self.sin_recoger = ctk.BooleanVar(value=False)
-        ctk.CTkSwitch(lab, text="⏳  Aún no se lo lleva el laboratorio", variable=self.sin_recoger,
-                      command=self.actualizar_aviso, font=fuente(13, "bold"), text_color=TEXTO,
-                      progress_color=NARANJA, button_color="white", button_hover_color="#FFE3CF",
-                      fg_color=PANEL_3).pack(anchor="w", padx=14, pady=(12, 2))
-        self.texto_lab = ctk.CTkLabel(lab, text="", font=fuente(11), text_color=mezclar(NARANJA, TEXTO, 0.35),
-                                      wraplength=360, justify="left")
-        self.texto_lab.pack(anchor="w", padx=14, pady=(0, 12))
-
         self.aviso = ctk.CTkLabel(cuerpo, text="", font=fuente(12, "bold"), text_color=ACENTO, wraplength=380,
                                   justify="left")
         self.aviso.pack(anchor="w", padx=14, pady=(12, 10))
@@ -391,21 +410,10 @@ class Formulario(ctk.CTkToplevel):
         return (self.otro.get().strip() or "") if tipo == "Otro" else tipo
 
     def actualizar_aviso(self):
-        from datetime import timedelta
         examen = self.nombre_examen()
-        hora = (datetime.now() + timedelta(hours=nx.HORAS_LABORATORIO)).strftime("%I:%M %p").lstrip("0")
-        hora = hora.replace("AM", "a. m.").replace("PM", "p. m.")
-        if self.sin_recoger.get():
-            self.texto_lab.configure(text=f"Le recordamos en {nx.HORAS_LABORATORIO} horas (hoy a las {hora}). Si para "
-                                          "entonces no se ha reportado, mañana aparece como ⚠ PRIORITARIO.")
-            self.aviso.configure(text="🔔 Cuando el laboratorio se lo lleve, toque «🚚 Ya lo recogió» y se "
-                                      f"recordará {cuando_recordar(examen)}." if examen else "")
-        else:
-            self.texto_lab.configure(text="Actívelo si la muestra sigue en la clínica: le recordamos en "
-                                          f"{nx.HORAS_LABORATORIO} horas.")
-            self.aviso.configure(text=("🚨 Urgente: aparece de inmediato en la alerta de los doctores." if
-                                       self.urgente.get() else f"🔔 Se recordará {cuando_recordar(examen)}.")
-                                 if examen else "")
+        self.aviso.configure(text=("🚨 Urgente: aparece de inmediato en la alerta de los doctores." if
+                                   self.urgente.get() else f"🔔 Se recordará {cuando_recordar(examen)}.")
+                             if examen else "")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.nombre_examen()
@@ -419,11 +427,11 @@ class Formulario(ctk.CTkToplevel):
         self.boton.configure(state="disabled", text="Guardando…")
         self.mostrar_error("")
         datos = (paciente, examen, fecha, self.app.autor, self.campos["propietario"].get(), self.campos["nota"].get())
-        sin_recoger, urgente = bool(self.sin_recoger.get()), bool(self.urgente.get())
+        urgente = bool(self.urgente.get())
 
         def subir():
             try:
-                self.app.vigia.cliente().agregar(*datos, sin_recoger=sin_recoger, urgente=urgente)
+                self.app.vigia.cliente().agregar(*datos, urgente=urgente)
                 self.app.eventos.put(("guardado", (self, "")))
             except nx.ErrorRed as e:
                 self.app.eventos.put(("guardado", (self, str(e))))
@@ -467,7 +475,7 @@ def detalle_examen(e: dict) -> str:
 
 
 def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande: bool = False) -> ctk.CTkFrame:
-    """modo: 'hoy' (botones Leído / Ya lo recogió), 'proximo' o 'leido' (solo información)."""
+    """modo: 'hoy' o 'proximo' (botones Leído / laboratorio / Quitar) o 'leido' (solo información)."""
     examen = e.get("examen", "")
     es_urgente, urgente = nx.urgente(e), nx.prioritario(e)
     color = (URGENTE if es_urgente else PRIORIDAD if urgente else
@@ -478,17 +486,22 @@ def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande
     t.pack(fill="x", padx=4, pady=5)
     ctk.CTkFrame(t, fg_color=color, width=5, height=10, corner_radius=3).pack(side="left", fill="y", padx=(8, 0),
                                                                              pady=12)
-    if modo == "hoy":  # (los botones antes que el texto, para que siempre tengan su espacio)
+    if modo in ("hoy", "proximo"):  # (los botones antes que el texto, para que siempre tengan su espacio)
         lado = ctk.CTkFrame(t, fg_color="transparent")
         lado.pack(side="right", padx=12, pady=10)
-        ancho = 118 if grande else 104
+        ancho = 132 if grande else 122
         boton(lado, "✔  Leído", VERDE, lambda: app.marcar_leido(k), alto=36, width=ancho).pack(fill="x")
         if nx.sin_recoger(e):
-            boton(lado, "🚚  Ya lo recogió", NARANJA, lambda: app.marcar_recogido(k), solido=False, alto=34,
-                  width=ancho).pack(fill="x", pady=(6, 0))
-    elif modo == "proximo" and nx.sin_recoger(e):
-        boton(t, "🚚  Ya lo recogió", NARANJA, lambda: app.marcar_recogido(k), solido=False, alto=34,
-              width=118).pack(side="right", padx=12)
+            boton(lado, "🚚  Ya lo recogió", NARANJA, lambda: app.marcar_recogido(k), solido=False, alto=32,
+                  width=ancho, font=fuente(11, "bold")).pack(fill="x", pady=(6, 0))
+        else:
+            boton(lado, "⏳  Lab. aún no lo lleva", NARANJA, lambda: app.marcar_sin_recoger(k), solido=False,
+                  alto=32, width=ancho, font=fuente(11, "bold")).pack(fill="x", pady=(6, 0))
+        quitar = ctk.CTkLabel(lado, text="🗑  Quitar", font=fuente(11), text_color=SUAVE, cursor="hand2")
+        quitar.pack(pady=(6, 0))
+        quitar.bind("<Button-1>", lambda _e: app.borrar(k))
+        quitar.bind("<Enter>", lambda _e: quitar.configure(text_color=ROJO))
+        quitar.bind("<Leave>", lambda _e: quitar.configure(text_color=SUAVE))
     inicial = (e.get("paciente", "?").strip()[:1] or "?").upper()
     ctk.CTkLabel(t, text=inicial, width=42, height=42, corner_radius=21, font=fuente(16, "bold"),
                  fg_color=mezclar(PANEL, color, 0.25), text_color=color).pack(side="left", padx=(10, 4), pady=12,
@@ -703,6 +716,7 @@ class App:
         self.vista = None
         self.estado_texto = ("Conectando…", SUAVE)
         self._ultimos_por_leer: tuple = ()
+        self.version_nueva: tuple[str, str] | None = None
         raiz.title(NOMBRE_APP)
         raiz.geometry(f"470x{min(760, raiz.winfo_screenheight() - 100)}")
         raiz.minsize(420, 520)
@@ -715,6 +729,7 @@ class App:
             self.mostrar(Conectar(self))
         self.atender()
         self.reloj()
+        self.raiz.after(8000, self.buscar_version)
 
     @property
     def autor(self) -> str:
@@ -850,8 +865,101 @@ class App:
         threading.Thread(target=subir, daemon=True).start()
 
     def marcar_leido(self, k: str):
-        self._enviar(k, {"estado": "leido", "leido_por": self.autor},
+        self._enviar(k, {"estado": "leido", "leido_por": self.autor, "leido_en": nx.ahora_ms()},
                      lambda c: c.marcar_leido(k, self.autor))
+
+    def marcar_sin_recoger(self, k: str):
+        """El laboratorio aún no se lleva la muestra: sale de la alerta y se recuerda en 7 horas."""
+        self._enviar(k, nx.marcar_sin_recoger({}), lambda c: c.marcar_sin_recoger(k, self.autor))
+        Aviso(self.raiz, "⏳ Muestra sin recoger", f"Se le recordará en {nx.HORAS_LABORATORIO} horas. Si sigue sin "
+                                                   "reportarse, mañana sale como ⚠ PRIORITARIO.", NARANJA, 7)
+
+    def borrar(self, k: str):
+        e = self.examenes.get(k)
+        if not e or self.vigia is None:
+            return
+        if not messagebox.askyesno(NOMBRE_APP, f"¿Quitar {e.get('paciente', '')} — {e.get('examen', '')}?\n\n"
+                                               "Se quita para todos los doctores."):
+            return
+        self.examenes.pop(k, None)
+        self.refrescar()
+
+        def subir():
+            try:
+                self.vigia.cliente().borrar(k, self.autor)
+                self.eventos.put(("leido", (k, "")))
+            except nx.ErrorRed as err:
+                self.eventos.put(("leido", (k, str(err))))
+
+        threading.Thread(target=subir, daemon=True).start()
+
+    # ---- actualizaciones
+    def buscar_version(self, avisar: bool = False):
+        def trabajo():
+            try:
+                self.eventos.put(("version", (buscar_actualizacion(), "", avisar)))
+            except Exception as e:  # noqa: BLE001 - sin internet, GitHub caído…
+                self.eventos.put(("version", (None, str(e), avisar)))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+        if not avisar:
+            self.raiz.after(6 * 3600 * 1000, self.buscar_version)
+
+    def _ev_version(self, datos):
+        nueva, error, avisar = datos
+        if nueva and nueva != self.version_nueva:
+            self.version_nueva = nueva
+            if isinstance(self.vista, Panel):
+                self.vista.pintar_actualizacion()
+            Aviso(self.raiz, "🔄 Nueva versión", f"Ya está disponible Exámenes Vet {nueva[0]}. Toque «Actualizar» "
+                                                "en la ventana de la app.", ACENTO, 12)
+        if avisar and not nueva:
+            if error:
+                messagebox.showwarning(NOMBRE_APP, f"No se pudo consultar si hay versiones nuevas. Revise la conexión "
+                                                   f"a internet.\n\n({error[:120]})")
+            else:
+                messagebox.showinfo(NOMBRE_APP, f"Ya tiene la versión más reciente ({VERSION}).")
+        elif avisar and nueva:
+            self.actualizar()
+
+    def actualizar(self):
+        if not self.version_nueva:
+            self.buscar_version(avisar=True)
+            return
+        version, enlace = self.version_nueva
+        if not messagebox.askyesno(NOMBRE_APP, f"Hay una versión nueva: {version}.\n\nSe descarga e instala sola; la "
+                                               "app se cierra un momento y se vuelve a abrir. Se conservan la "
+                                               "conexión y los exámenes.\n\n¿Actualizar ahora?"):
+            return
+        if isinstance(self.vista, Panel):
+            self.vista.boton_actualizar.configure(text="⬇  Descargando…", state="disabled")
+
+        def trabajo():
+            import shutil
+            import tempfile
+            import urllib.request
+
+            try:
+                destino = Path(tempfile.gettempdir()) / f"Instalar_ExamenesVet_{version}.exe"
+                pedido = urllib.request.Request(enlace, headers={"User-Agent": "ExamenesVet"})
+                with urllib.request.urlopen(pedido, timeout=120) as r, open(destino, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                self.eventos.put(("descargado", (str(destino), "")))
+            except Exception as e:  # noqa: BLE001 - se muestra al doctor
+                self.eventos.put(("descargado", (None, str(e))))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _ev_descargado(self, datos):
+        ruta, error = datos
+        if error:
+            if isinstance(self.vista, Panel):
+                self.vista.pintar_actualizacion()
+            messagebox.showerror(NOMBRE_APP, f"No se pudo descargar la actualización:\n{error[:200]}")
+            return
+        # El instalador cierra la app, se instala sin preguntar nada y la vuelve a abrir.
+        subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ABRIR=1"], close_fds=True)
+        self.raiz.after(500, self.raiz.destroy)
 
     def marcar_recogido(self, k: str):
         e = self.examenes.get(k, {})
@@ -908,6 +1016,9 @@ class Panel(ctk.CTkFrame):
             anchor="w")
         self.estado = ctk.CTkLabel(textos, text="", font=fuente(11), text_color=SUAVE, anchor="w")
         self.estado.pack(anchor="w")
+        # Botón resaltado: solo aparece cuando hay una versión nueva
+        self.boton_actualizar = boton(self, "🔄  Actualizar", VERDE, app.actualizar, alto=42)
+        self.ancla_actualizar = cabecera
 
         # Contadores
         cifras = ctk.CTkFrame(self, fg_color="transparent")
@@ -959,7 +1070,20 @@ class Panel(ctk.CTkFrame):
                              text_color=SUAVE, cursor="hand2")
         salir.pack(side="right", padx=14)
         salir.bind("<Button-1>", lambda _e: app.desconectar())
+        buscar = ctk.CTkLabel(pie, text="Buscar actualizaciones", text_color=SUAVE, cursor="hand2",
+                              font=ctk.CTkFont(family="Segoe UI", size=11, underline=True))
+        buscar.pack(side="right", padx=(0, 4))
+        buscar.bind("<Button-1>", lambda _e: app.actualizar())
         self.pintar()
+        self.pintar_actualizacion()
+
+    def pintar_actualizacion(self):
+        nueva = self.app.version_nueva
+        if nueva:
+            self.boton_actualizar.configure(text=f"🔄  Actualizar a la versión {nueva[0]}", state="normal")
+            self.boton_actualizar.pack(fill="x", padx=18, pady=(4, 2), after=self.ancla_actualizar)
+        else:
+            self.boton_actualizar.pack_forget()
 
     def cambiar(self, pestana: str):
         self.pestana.set(pestana)

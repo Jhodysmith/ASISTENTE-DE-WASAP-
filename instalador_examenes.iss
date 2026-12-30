@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\ExamenesVet"
 #endif
-#define Version "1.3.0"
+#define Version "1.4.0"
 
 [Setup]
 AppId={{9B3D27A1-5C8E-4F61-A2D4-7E19C0B84F55}
@@ -46,3 +46,11 @@ Type: files; Name: "{userstartup}\Exámenes Vet.lnk"
 
 [Run]
 Filename: "{app}\ExamenesVet.exe"; Description: "Abrir Exámenes Vet ahora"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\ExamenesVet.exe"; Flags: nowait; Check: AbrirTrasActualizar
+
+[Code]
+function AbrirTrasActualizar: Boolean;
+begin
+  { La app se actualiza sola con /SILENT /ABRIR=1: al terminar se vuelve a abrir. }
+  Result := WizardSilent and (ExpandConstant('{param:ABRIR|0}') = '1');
+end;

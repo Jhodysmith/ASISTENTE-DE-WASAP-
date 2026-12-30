@@ -27,7 +27,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -151,7 +151,6 @@ def marcar_sin_recoger(e: dict) -> dict:
 
 
 def hora_corta(ms: int) -> str:
-    from datetime import datetime
     try:
         d = datetime.fromtimestamp(int(ms) / 1000)
     except (TypeError, ValueError, OSError):
@@ -160,8 +159,21 @@ def hora_corta(ms: int) -> str:
     return texto if d.date() == date.today() else f"{fecha_corta(d.date().isoformat())} {texto}"
 
 
-def leidos(examenes: dict[str, dict]) -> list[tuple[str, dict]]:
-    lista = [(k, e) for k, e in examenes.items() if e.get("estado") == "leido"]
+HORA_LIMPIEZA = 9  # a las 9 a. m. se borra el historial de leídos del día anterior
+
+
+def corte_historial(ahora: datetime | None = None) -> int:
+    """Momento (ms) desde el que se muestran los leídos: hoy a las 9 a. m. (o ayer, si aún no son las 9)."""
+    ahora = ahora or datetime.now()
+    corte = ahora.replace(hour=HORA_LIMPIEZA, minute=0, second=0, microsecond=0)
+    if ahora < corte:
+        corte -= timedelta(days=1)
+    return int(corte.timestamp() * 1000)
+
+
+def leidos(examenes: dict[str, dict], ahora: datetime | None = None) -> list[tuple[str, dict]]:
+    corte = corte_historial(ahora)
+    lista = [(k, e) for k, e in examenes.items() if e.get("estado") == "leido" and e.get("leido_en", 0) >= corte]
     return sorted(lista, key=lambda x: -x[1].get("leido_en", 0))
 
 
@@ -224,6 +236,13 @@ class Servidor:
         threading.Thread(target=self.http.serve_forever, daemon=True, name="examenes-http").start()
         threading.Thread(target=self._responder_descubrir, daemon=True, name="examenes-udp").start()
         self.limpiar_leidos()
+        threading.Thread(target=self._limpieza_diaria, daemon=True, name="examenes-limpieza").start()
+
+    def _limpieza_diaria(self):
+        while self.activo:
+            time.sleep(60)
+            if self.activo:
+                self.limpiar_leidos()
 
     def detener(self):
         self.activo = False
@@ -311,14 +330,25 @@ class Servidor:
             self._cambio()
             return True
 
+    def marcar_sin_recoger(self, id_examen: str, autor: str) -> bool:
+        """El laboratorio aún no se lleva la muestra: se recuerda en 7 horas; al otro día sale como prioritario."""
+        with self.cond:
+            e = self.examenes.get(id_examen)
+            if not e or e.get("estado") == "leido":
+                return False
+            marcar_sin_recoger(e)
+            e["sin_recoger_por"] = autor
+            self._cambio()
+            return True
+
     def borrar(self, id_examen: str):
         with self.cond:
             if self.examenes.pop(id_examen, None) is not None:
                 self._cambio()
 
-    def limpiar_leidos(self, dias: int = 30):
-        """Los leídos se guardan 30 días para consultarlos; luego se borran."""
-        limite = (time.time() - dias * 86400) * 1000
+    def limpiar_leidos(self, ahora: datetime | None = None):
+        """Todos los días a las 9 a. m. se borra el historial de leídos: cada día empieza limpio."""
+        limite = corte_historial(ahora)
         with self.cond:
             viejos = [k for k, e in self.examenes.items() if e.get("estado") == "leido" and e.get("leido_en", 0) < limite]
             for k in viejos:
@@ -426,6 +456,8 @@ class _Manejador(BaseHTTPRequestHandler):
             self._responder(200, {"id": self.dueno.agregar(e)})
         elif ruta == "/api/leido":
             self._responder(200, {"ok": self.dueno.marcar_leido(str(d.get("id", "")), autor)})
+        elif ruta == "/api/sin_recoger":
+            self._responder(200, {"ok": self.dueno.marcar_sin_recoger(str(d.get("id", "")), autor)})
         elif ruta == "/api/recogido":
             self._responder(200, {"ok": self.dueno.marcar_recogido(str(d.get("id", "")), autor)})
         elif ruta == "/api/borrar":
@@ -517,6 +549,12 @@ class Cliente:
 
     def marcar_leido(self, id_examen: str, autor: str):
         return self._pedir("POST", "/api/leido", {"id": id_examen, "autor": autor})
+
+    def marcar_sin_recoger(self, id_examen: str, autor: str):
+        return self._pedir("POST", "/api/sin_recoger", {"id": id_examen, "autor": autor})
+
+    def borrar(self, id_examen: str, autor: str):
+        return self._pedir("POST", "/api/borrar", {"id": id_examen, "autor": autor})
 
 
 class Vigia:

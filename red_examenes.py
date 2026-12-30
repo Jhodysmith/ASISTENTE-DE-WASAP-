@@ -110,16 +110,23 @@ def prioritario(e: dict, hoy: str | None = None) -> bool:
     return sin_recoger(e) and str(e.get("sin_recoger_desde", hoy)) < hoy
 
 
+def urgente(e: dict) -> bool:
+    """Examen marcado como URGENTE: sale de inmediato y de primero, con su propio color."""
+    return bool(e.get("urgente")) and e.get("estado") != "leido"
+
+
 def toca_hoy(e: dict, hoy: str | None = None, ahora: int | None = None) -> bool:
     if e.get("estado") == "leido":
         return False
+    if urgente(e) and not sin_recoger(e):
+        return True
     if sin_recoger(e):  # a las 7 horas de registrarlo (el mismo día) y desde entonces
         return (ahora or ahora_ms()) >= int(e.get("aviso_laboratorio", 0)) or prioritario(e, hoy)
     return e.get("recordar", "") <= (hoy or date.today().isoformat())
 
 
 def _orden(hoy: str):
-    return lambda x: (not prioritario(x[1], hoy), x[1].get("recordar", ""), x[1].get("creado", 0))
+    return lambda x: (not urgente(x[1]), not prioritario(x[1], hoy), x[1].get("recordar", ""), x[1].get("creado", 0))
 
 
 def por_leer_hoy(examenes: dict[str, dict], hoy: str | None = None, ahora: int | None = None) -> list[tuple[str, dict]]:
@@ -414,6 +421,8 @@ class _Manejador(BaseHTTPRequestHandler):
                 e["id"] = str(d["id"])[:24]
             if d.get("sin_recoger"):
                 marcar_sin_recoger(e)
+            if d.get("urgente"):
+                e["urgente"] = True
             self._responder(200, {"id": self.dueno.agregar(e)})
         elif ruta == "/api/leido":
             self._responder(200, {"ok": self.dueno.marcar_leido(str(d.get("id", "")), autor)})
@@ -497,10 +506,11 @@ class Cliente:
         return self._pedir("GET", f"/api/estado?desde={desde}", espera=espera)
 
     def agregar(self, paciente, examen, fecha_muestra, autor, propietario="", nota="", id_examen=None,
-                sin_recoger=False):
+                sin_recoger=False, urgente=False):
         return self._pedir("POST", "/api/examenes", {"paciente": paciente, "examen": examen, "fecha_muestra": fecha_muestra,
                                                      "autor": autor, "propietario": propietario, "nota": nota,
-                                                     "id": id_examen, "sin_recoger": bool(sin_recoger)})
+                                                     "id": id_examen, "sin_recoger": bool(sin_recoger),
+                                                     "urgente": bool(urgente)})
 
     def marcar_recogido(self, id_examen: str, autor: str):
         return self._pedir("POST", "/api/recogido", {"id": id_examen, "autor": autor})

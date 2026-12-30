@@ -64,11 +64,12 @@ async function pedir(metodo, ruta, datos, espera = 10000) {
 }
 
 const sinRecoger = (e) => !!e.sin_recoger && e.estado !== "leido";
+const urgente = (e) => !!e.urgente && e.estado !== "leido";
 const prioritario = (e) => sinRecoger(e) && (e.sin_recoger_desde || hoyISO()) < hoyISO();
-const tocaHoy = (e) => e.estado !== "leido" && (sinRecoger(e)
+const tocaHoy = (e) => e.estado !== "leido" && (urgente(e) && !sinRecoger(e) ? true : sinRecoger(e)
   ? Date.now() >= (e.aviso_laboratorio || 0) || prioritario(e) : (e.recordar || "") <= hoyISO());
 const porLeerHoy = () => Object.entries(examenes).filter(([, e]) => tocaHoy(e))
-  .sort((a, b) => prioritario(b[1]) - prioritario(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || "")
+  .sort((a, b) => urgente(b[1]) - urgente(a[1]) || prioritario(b[1]) - prioritario(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || "")
     || (a[1].creado || 0) - (b[1].creado || 0));
 const proximos = () => Object.entries(examenes).filter(([, e]) => e.estado !== "leido" && !tocaHoy(e))
   .sort((a, b) => sinRecoger(b[1]) - sinRecoger(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || ""));
@@ -116,7 +117,8 @@ function recibir(lista) {
   for (const k of nuevos) {
     const e = lista[k];
     if (e.creado_por !== nombre && e.estado !== "leido") {
-      if (e.origen === "whatsapp") notificar("📱 Solicitud por WhatsApp", `${e.paciente} — ${e.examen}\nPropietario ${e.propietario || ""}`, "var(--rojo)");
+      if (urgente(e)) notificar("🚨 Examen URGENTE", `${e.paciente} — ${e.examen}\nregistró ${e.creado_por || ""}`, "var(--urgente)");
+      else if (e.origen === "whatsapp") notificar("📱 Solicitud por WhatsApp", `${e.paciente} — ${e.examen}\nPropietario ${e.propietario || ""}`, "var(--rojo)");
       else if (sinRecoger(e)) notificar("⏳ Muestra sin recoger", `${e.paciente} — ${e.examen}\nSe recordará ${horaCorta(e.aviso_laboratorio)}`, "var(--naranja)");
       else notificar("🧪 Nuevo examen pendiente", `${e.paciente} — ${e.examen}\nSe recordará ${fechaCorta(e.recordar)}`);
     }
@@ -142,12 +144,13 @@ function revisarPermiso() {}
 function ponerEstado(texto, color) { const el = $("estado"); el.textContent = texto; el.style.color = color; }
 
 function tarjeta(k, e, modo) {
-  const urgente = prioritario(e), sin = sinRecoger(e);
-  const color = urgente ? "var(--rojo)" : sin ? "var(--naranja)" : colorExamen(e.examen);
+  const rojo = urgente(e), prio = prioritario(e), sin = sinRecoger(e);
+  const color = rojo ? "var(--urgente)" : prio ? "var(--prioridad)" : sin ? "var(--naranja)" : colorExamen(e.examen);
   const chips = [];
-  if (urgente) chips.push(["⚠ PRIORITARIO", "var(--rojo)"]);
+  if (rojo) chips.push(["🚨 URGENTE", "var(--urgente)"]);
+  if (prio) chips.push(["⚠ PRIORITARIO", "var(--prioridad)"]);
   chips.push([e.examen, colorExamen(e.examen)]);
-  if (sin && !urgente) chips.push(["Sin recoger", "var(--naranja)"]);
+  if (sin && !prio && !rojo) chips.push(["Sin recoger", "var(--naranja)"]);
   else if (!sin && e.origen === "whatsapp") chips.push(["📱 WhatsApp", "var(--acento)"]);
   const lineas = [];
   if (modo === "leido") {
@@ -169,7 +172,7 @@ function tarjeta(k, e, modo) {
   if (modo === "hoy") botones.push(`<button class="btn-leido" data-leido="${esc(k)}">✔ Leído</button>`);
   if (modo !== "leido" && sin) botones.push(`<button class="btn-recogido" data-recogido="${esc(k)}">🚚 Ya lo recogió</button>`);
   const inicial = esc((e.paciente || "?").trim().slice(0, 1).toUpperCase() || "?");
-  return `<div class="tarjeta${urgente ? " urgente" : ""}" style="--c:${color}"><div class="avatar">${inicial}</div>
+  return `<div class="tarjeta${rojo ? " urgente" : prio ? " prioritario" : ""}" style="--c:${color}"><div class="avatar">${inicial}</div>
     <div class="info"><div class="paciente">${esc(e.paciente)}</div>
     <div class="chips">${chips.map(([t, c]) => `<span class="chip" style="--k:${c}">${esc(t)}</span>`).join("")}</div>
     <div class="detalle">${lineas.join("<br>")}</div></div>
@@ -195,11 +198,11 @@ function pintar() {
 function pintarAlerta(hoy) {
   const alerta = $("alerta");
   if (!hoy.length) { alerta.classList.add("oculto"); document.body.classList.remove("con-alerta"); alertaAbierta = false; return; }
-  const n = hoy.length, urgentes = hoy.filter(([, e]) => prioritario(e)).length;
-  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy` + (urgentes ? ` · ⚠ ${urgentes}` : "");
+  const n = hoy.length, urgentes = hoy.filter(([, e]) => prioritario(e)).length, rojos = hoy.filter(([, e]) => urgente(e)).length;
+  $("alerta-titulo").textContent = `🔔 ${n} ${n === 1 ? "examen" : "exámenes"} por atender hoy` + (rojos ? ` · 🚨 ${rojos}` : "") + (urgentes ? ` · ⚠ ${urgentes}` : "");
   $("alerta-sub").textContent = alertaAbierta ? "Marque cada examen cuando lo reporte. La alerta se quita al reportarlos todos."
     : "Toque aquí para ver los exámenes y marcar los reportados ▾";
-  $("alerta-urgentes").textContent = urgentes ? `⚠ ${urgentes} prioritario${urgentes === 1 ? "" : "s"}` : "";
+  $("alerta-urgentes").textContent = [rojos ? `🚨 ${rojos} urgente${rojos === 1 ? "" : "s"}` : "", urgentes ? `⚠ ${urgentes} prioritario${urgentes === 1 ? "" : "s"}` : ""].filter(Boolean).join("   ");
   $("alerta-lista").innerHTML = alertaAbierta ? hoy.map(([k, e]) => tarjeta(k, e, "hoy")).join("") : "";
   alerta.classList.remove("oculto");
   alerta.classList.toggle("abierta", alertaAbierta);
@@ -240,7 +243,7 @@ function abrirFormulario(ecografia) {
   $("hoja-titulo").textContent = ecografia ? "🔍 Reporte de ecografía" : "🧪 Nuevo examen pendiente";
   $("hoja").querySelector(".cab").style.setProperty("--c", ecografia ? "var(--violeta)" : "var(--acento)");
   for (const id of ["f-paciente", "f-propietario", "f-nota", "f-otro"]) $(id).value = "";
-  $("f-lab").checked = false;
+  $("f-lab").checked = false; $("f-urgente").checked = false;
   $("f-fecha").value = hoyISO();
   $("f-error").textContent = "";
   elegirTipo(ecografia ? "Ecografía" : "");
@@ -276,7 +279,7 @@ async function guardarFormulario() {
   try {
     await pedir("POST", "/api/examenes", {
       paciente, examen, propietario: $("f-propietario").value.trim(), nota: $("f-nota").value.trim(),
-      fecha_muestra: fecha, autor: nombre, sin_recoger: $("f-lab").checked,
+      fecha_muestra: fecha, autor: nombre, sin_recoger: $("f-lab").checked, urgente: $("f-urgente").checked,
     });
     $("hoja").classList.add("oculto");
     consultar(true);

@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.3"
+VERSION = "1.10.4"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -199,20 +199,22 @@ ctk.set_appearance_mode("dark")  # controles con colores por defecto (campos, li
 # Dos temas: "oscuro" (modo noche, cristal azul noche con bordes cian) y "claro" (blanco, azul y cian sobrios).
 # Cada nombre de la paleta es una variable del módulo; aplicar_tema() las cambia y la ventana se vuelve a construir.
 TEMAS = {
-    "oscuro": dict(
-        FONDO="#030812", PANEL="#071426", PANEL_2="#0A2340", SELECCION="#103B60", FONDO_CHAT="#040B17",
-        NEON="#007BFF", ACENTO="#00D9FF", CIAN_LUZ="#55EFFF", NEON_SUAVE="#123E6B",
-        RELLENO="#06386B", RELLENO_HOVER="#0A4E92",
-        BURBUJA_CLIENTE="#102C42", BURBUJA_NEGOCIO="#064A45", BORDE_CLIENTE="#3D5D7A", BORDE_NEGOCIO="#1FA898",
-        VERDE="#00D69B", AMARILLO="#FFB52E", ROJO="#FF405A", TEXTO="#EAF7FF", TEXTO_SUAVE="#8CA9BC", BORDE="#123E6B",
-        LATERAL="#000000",  # negro puro = vidrio: deja ver el fondo translúcido de la ventana
-        LATERAL_TARJETA="#071426", LATERAL_ELEGIDO="#103B60", LATERAL_TEXTO="#EAF7FF", LATERAL_SUAVE="#8CA9BC",
-        LATERAL_ACENTO="#00D9FF",
-        ACTIVO_FONDO="#0A3D6B", ACTIVO_HOVER="#0E4C84", ACTIVO_TEXTO="#55EFFF",
-        FIN_FONDO="#03382C", FIN_HOVER="#04513F", FIN_BRILLO="#7CFFD6", FIN_TEXTO="#EAF7FF", BORDE_EDITOR="#0B5F86",
-        INTERRUPTOR="#33505C", BOTON="#071426", BOTON_HOVER="#0A2340", BOTON_TEXTO="#EAF7FF",
-        AG_PISTA="#050F1E", AG_LIBRE="#0A2340", AG_PASADA="#06111F", AG_BLOQUEO="#3A4A5E", AG_ALMUERZO="#81520A",
-        AG_ALMUERZO_TEXTO="#FFD48A", AG_CITA="#075A75", AG_SEPARADO="#2A3F8F", AG_LINEA="#1B3B60",
+    "oscuro": dict(  # negro y grises grafito (sin azul translúcido), recuadros en azul neón y plata
+        FONDO="#08090B", PANEL="#121316", PANEL_2="#1A1C20", SELECCION="#262A31", FONDO_CHAT="#0B0C0E",
+        NEON="#1E7BFF", ACENTO="#3DA5FF", CIAN_LUZ="#7CC4FF", NEON_SUAVE="#2A5FB8",
+        RELLENO="#1F4FA8", RELLENO_HOVER="#2A62C9",
+        BURBUJA_CLIENTE="#1B1D21", BURBUJA_NEGOCIO="#15181D", BORDE_CLIENTE="#8E96A1", BORDE_NEGOCIO="#2F86FF",
+        VERDE="#22D39A", AMARILLO="#FFB52E", ROJO="#FF4D63", TEXTO="#F1F3F6", TEXTO_SUAVE="#A0A7B1", BORDE="#2A5FB8",
+        LATERAL="#0B0C0E",
+        LATERAL_TARJETA="#16171A", LATERAL_ELEGIDO="#24272D", LATERAL_TEXTO="#F1F3F6", LATERAL_SUAVE="#A0A7B1",
+        LATERAL_ACENTO="#3DA5FF",
+        ACTIVO_FONDO="#1C2A40", ACTIVO_HOVER="#243652", ACTIVO_TEXTO="#9CD0FF",
+        FIN_FONDO="#0F2A22", FIN_HOVER="#153A2F", FIN_BRILLO="#7CFFD6", FIN_TEXTO="#F1F3F6", BORDE_EDITOR="#2F86FF",
+        INTERRUPTOR="#3A3F47", BOTON="#16171A", BOTON_HOVER="#22252A", BOTON_TEXTO="#F1F3F6",
+        AG_PISTA="#0E0F12", AG_LIBRE="#1C1E23", AG_PASADA="#131417", AG_BLOQUEO="#4A4F58", AG_ALMUERZO="#7A5212",
+        AG_ALMUERZO_TEXTO="#FFD48A", AG_CITA="#1F5FA8", AG_SEPARADO="#4B4F9A", AG_LINEA="#2A2D33",
+        FICHA="#1E1A10", FICHA_BORDE="#C9A24A", FICHA_URGENTE="#2A1214", FICHA_URGENTE_BORDE="#FF4D63",
+        FICHA_HOVER="#3A3220",
     ),
     "claro": dict(  # blanco mate suave: grises perla, poco contraste brusco, acentos en tonos pastel firmes
         FONDO="#F0F2F5", PANEL="#FFFFFF", PANEL_2="#F4F6F9", SELECCION="#E7EEF9", FONDO_CHAT="#F3F5F8",
@@ -228,6 +230,8 @@ TEMAS = {
         INTERRUPTOR="#C7CFD9", BOTON="#FFFFFF", BOTON_HOVER="#F2F5F9", BOTON_TEXTO="#1F2B3A",
         AG_PISTA="#FFFFFF", AG_LIBRE="#EDF2F7", AG_PASADA="#F5F7F9", AG_BLOQUEO="#BCC5D0", AG_ALMUERZO="#F7E4BF",
         AG_ALMUERZO_TEXTO="#8A5D12", AG_CITA="#4B90C8", AG_SEPARADO="#8592DC", AG_LINEA="#DCE2E9",
+        FICHA="#FFF8E8", FICHA_BORDE="#E8CF94", FICHA_URGENTE="#FDEDEE", FICHA_URGENTE_BORDE="#E9A3AC",
+        FICHA_HOVER="#F6E7C4",
     ),
 }
 TEMA = "oscuro"
@@ -2481,7 +2485,7 @@ class App:
         self.cabecera_chat.grid_columnconfigure(1, weight=1)
         self.cabecera_chat.grid_rowconfigure(0, weight=1)
 
-        self.burbujas = ctk.CTkScrollableFrame(zona, fg_color=FONDO_CHAT, corner_radius=0, scrollbar_button_color="#16407A",
+        self.burbujas = ctk.CTkScrollableFrame(zona, fg_color=FONDO_CHAT, corner_radius=0, scrollbar_button_color=NEON_SUAVE,
                                                scrollbar_button_hover_color=NEON)
         self.burbujas.grid(row=2, column=0, sticky="nsew", padx=4)
         self.burbujas.grid_columnconfigure(0, weight=1)
@@ -3937,8 +3941,8 @@ class App:
     def burbuja(self, fila: int, m: Mensaje):
         if m.rol == "sistema":  # ficha interna con la solicitud recogida por el menú
             urgente = "URGENCIA" in m.texto
-            ficha = ctk.CTkFrame(self.burbujas, fg_color="#3A1C1A" if urgente else "#241D0E", corner_radius=14,
-                                 border_width=1, border_color="#7A2E2A" if urgente else "#6B5214")
+            ficha = ctk.CTkFrame(self.burbujas, fg_color=FICHA_URGENTE if urgente else FICHA, corner_radius=14,
+                                 border_width=1, border_color=FICHA_URGENTE_BORDE if urgente else FICHA_BORDE)
             ficha.grid(row=fila, column=0, padx=60, pady=10)
             self.ficha_datos(ficha, m.texto)
             return
@@ -4004,7 +4008,7 @@ class App:
                                     justify="left", wraplength=250, cursor="hand2")
             etiqueta.pack(side="left", fill="x", expand=True, anchor="n")
             ctk.CTkButton(fila, text="📋", width=30, height=24, corner_radius=12, font=fuente(12),
-                          fg_color="transparent", hover_color="#3D3218", text_color=TEXTO,
+                          fg_color="transparent", hover_color=FICHA_HOVER, text_color=TEXTO,
                           command=lambda v=valor.strip(): self.copiar(v)).pack(side="right", anchor="n")
             etiqueta.bind("<Button-1>", lambda _e, v=valor.strip(): self.copiar(v))
         ctk.CTkFrame(ficha, fg_color="transparent", height=8).pack()
@@ -4288,9 +4292,9 @@ class Burbuja(ctk.CTkToplevel):
 
     ANCHO = 660
     MARGEN = 22  # espacio del resplandor alrededor del panel
-    FONDO = "#0A1222"  # interior del panel (los controles usan el mismo color para fundirse)
+    FONDO = "#111215"  # interior del panel (los controles usan el mismo color para fundirse)
     CLAVE = "#010203"  # color que Windows vuelve transparente (esquinas fuera del panel)
-    CAJA, BOTON = "#101B31", "#0B1730"  # campos de fecha/hora y botón "Agendar"
+    CAJA, BOTON = "#1B1D21", "#17191D"  # campos de fecha/hora y botón "Agendar"
     X_TEXTO = 238
 
     def __init__(self, app: "App", solicitud: dict, en_espera: int):
@@ -4738,6 +4742,10 @@ class DialogoExamenes(ctk.CTkToplevel):
             self.campos[clave] = ctk.CTkEntry(izquierda, placeholder_text=ayuda, **caja)
             self.campos[clave].pack(fill="x", padx=18)
         self.campos["fecha"].insert(0, datetime.now().strftime("%d/%m/%Y"))
+        self.urgente = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(izquierda, text="🚨 Examen URGENTE (sale de inmediato a los doctores)", variable=self.urgente,
+                        command=self.aviso_recordar, font=fuente(12), text_color=TEXTO, fg_color="#DC2626",
+                        hover_color="#B91C1C", border_color=NEON_SUAVE).pack(anchor="w", padx=18, pady=(12, 0))
         self.sin_recoger = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(izquierda, text=f"⏳ Aún no se lo lleva el laboratorio\n(recordar en {rx.HORAS_LABORATORIO} horas)",
                         variable=self.sin_recoger, command=self.aviso_recordar, font=fuente(12), text_color=TEXTO,
@@ -4785,8 +4793,11 @@ class DialogoExamenes(ctk.CTkToplevel):
                                 self.campos["nota"].get())
         if self.sin_recoger.get():
             rx.marcar_sin_recoger(nuevo)
+        if self.urgente.get():
+            nuevo["urgente"] = True
         servidor.agregar(nuevo)
         self.sin_recoger.set(False)
+        self.urgente.set(False)
         self.error.configure(text="")
         for clave in ("paciente", "propietario", "nota"):
             self.campos[clave].delete(0, "end")
@@ -4822,8 +4833,11 @@ class DialogoExamenes(ctk.CTkToplevel):
                                        border_color=NEON_SUAVE)
                 tarjeta.pack(fill="x", padx=4, pady=3)
                 urgente = rx.prioritario(e)
-                if urgente:
-                    tarjeta.configure(border_color="#F5476A")
+                if rx.urgente(e):
+                    tarjeta.configure(border_color="#DC2626", border_width=2,
+                                      fg_color="#2A1214" if TEMA == "oscuro" else "#FDECEC")
+                elif urgente:
+                    tarjeta.configure(border_color="#D97706")
                 if e.get("estado") != "leido":  # (antes que el texto, para que siempre tenga su espacio)
                     ctk.CTkButton(tarjeta, text="🗑", width=34, height=30, corner_radius=15, fg_color="transparent",
                                   hover_color=PANEL, text_color=TEXTO_SUAVE,
@@ -4835,8 +4849,9 @@ class DialogoExamenes(ctk.CTkToplevel):
                                   command=lambda k=k: self.marcar_recogido(k)).pack(side="right", padx=(8, 0))
                 texto = ctk.CTkFrame(tarjeta, fg_color="transparent")
                 texto.pack(side="left", fill="x", expand=True, padx=14, pady=8)
-                ctk.CTkLabel(texto, text=f"{e.get('paciente', '')}  ·  {e.get('examen', '')}", font=fuente(14, "bold"),
-                             text_color=TEXTO, anchor="w").pack(fill="x")
+                ctk.CTkLabel(texto, text=("🚨 URGENTE  ·  " if rx.urgente(e) else "")
+                             + f"{e.get('paciente', '')}  ·  {e.get('examen', '')}", font=fuente(14, "bold"),
+                             text_color=legible("#F87171") if rx.urgente(e) else TEXTO, anchor="w").pack(fill="x")
                 if e.get("estado") == "leido":
                     detalle = f"✔ Leído por {e.get('leido_por', '')}"
                 else:
@@ -5104,7 +5119,7 @@ class Notificacion(tk.Toplevel):
     sola. No toma el foco, así que no interrumpe lo que se esté escribiendo en otra aplicación."""
 
     CLAVE = "#010203"  # color que Windows vuelve transparente (esquinas redondeadas)
-    T1, T2, BASE = "#EAF7FF", "#8CA9BC", "#030812"  # siempre oscura, en los dos temas
+    T1, T2, BASE = "#F1F3F6", "#A0A7B1", "#0B0C0E"  # siempre oscura, en los dos temas
 
     def __init__(self, gestor: "Notificaciones", titulo: str, texto: str, nivel: str, al_ver, segundos: int):
         super().__init__(gestor.raiz)
@@ -5131,7 +5146,7 @@ class Notificacion(tk.Toplevel):
         self.cx, self.cy, self.r = cx, cy, r
         self.anillo = c.create_oval(cx - r - px(5), cy - r - px(5), cx + r + px(5), cy + r + px(5),
                                     outline=self.color, width=max(1, px(1)))
-        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#04101F", outline=self.color, width=max(1, px(2)))
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#111215", outline=self.color, width=max(1, px(2)))
         huella = huella_del_icono(int(r * 1.15))
         if huella is not None:
             self.huella = ImageTk.PhotoImage(huella)
@@ -5147,7 +5162,7 @@ class Notificacion(tk.Toplevel):
                       font=("Segoe UI", 9))
         # Botones "Ver ahora" y cerrar.
         bx0, by0, bx1, by1 = self.W - px(104), self.H - px(32), self.W - px(16), self.H - px(10)
-        self.boton = c.create_rectangle(bx0, by0, bx1, by1, outline=self.color, fill="#06223A", width=max(1, px(1)),
+        self.boton = c.create_rectangle(bx0, by0, bx1, by1, outline=self.color, fill="#1A1C20", width=max(1, px(1)),
                                         tags="ver")
         c.create_text((bx0 + bx1) / 2, (by0 + by1) / 2, text="Ver ahora ›", fill=self.T1, font=("Segoe UI", 9, "bold"),
                       tags="ver")
@@ -5158,8 +5173,8 @@ class Notificacion(tk.Toplevel):
         for tag in ("ver", "cerrar"):
             c.tag_bind(tag, "<Enter>", lambda _e: c.configure(cursor="hand2"))
             c.tag_bind(tag, "<Leave>", lambda _e: c.configure(cursor=""))
-        c.tag_bind("ver", "<Enter>", lambda _e: c.itemconfigure(self.boton, fill="#0A3A5E"), add="+")
-        c.tag_bind("ver", "<Leave>", lambda _e: c.itemconfigure(self.boton, fill="#06223A"), add="+")
+        c.tag_bind("ver", "<Enter>", lambda _e: c.itemconfigure(self.boton, fill="#26292F"), add="+")
+        c.tag_bind("ver", "<Leave>", lambda _e: c.itemconfigure(self.boton, fill="#1A1C20"), add="+")
         self.encima = False
         self.bind("<Enter>", lambda _e: setattr(self, "encima", True))
         self.bind("<Leave>", lambda _e: setattr(self, "encima", False))
@@ -5179,11 +5194,11 @@ class Notificacion(tk.Toplevel):
         brillo = brillo.filter(ImageFilter.GaussianBlur(self.px(4) * k)).point(lambda v: int(v * 0.8))
         img.paste(Image.new("RGBA", (W, H), _rgb(self.color) + (255,)), (0, 0), brillo)
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((m, m, W - m, H - m), radius=self.px(16) * k, fill=_rgb("#061426") + (255,),
+        d.rounded_rectangle((m, m, W - m, H - m), radius=self.px(16) * k, fill=_rgb("#121316") + (255,),
                             outline=_rgb(self.color) + (255,), width=max(1, self.px(1)) * k)
         # Reflejo de cristal arriba.
         d.rounded_rectangle((m + 6 * k, m + 3 * k, W - m - 6 * k, m + H * 0.32), radius=self.px(12) * k,
-                            fill=_rgb("#0A1E36") + (255,))
+                            fill=_rgb("#1C1E22") + (255,))
         return img.resize((self.W, self.H), Image.LANCZOS)
 
     def ubicar(self, y_destino: int, animar: bool = True):
@@ -5233,7 +5248,7 @@ class Notificacion(tk.Toplevel):
         pulso = 0.5 + 0.5 * math.sin(self.fase / 6)
         d = self.r + self.px(3) + pulso * self.px(5)
         self.lienzo.coords(self.anillo, self.cx - d, self.cy - d, self.cx + d, self.cy + d)
-        self.lienzo.itemconfigure(self.anillo, outline=mezclar("#061426", self.color, 0.3 + 0.7 * (1 - pulso)))
+        self.lienzo.itemconfigure(self.anillo, outline=mezclar("#121316", self.color, 0.3 + 0.7 * (1 - pulso)))
         if not self.encima:
             self.restante -= 70
             if self.restante <= 0:

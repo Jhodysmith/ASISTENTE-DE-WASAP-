@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\ExamenesVet"
 #endif
-#define Version "1.2.0"
+#define Version "1.3.0"
 
 [Setup]
 AppId={{9B3D27A1-5C8E-4F61-A2D4-7E19C0B84F55}
@@ -28,7 +28,6 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "escritorio"; Description: "Crear un acceso directo en el escritorio"
-Name: "inicio"; Description: "Abrir al encender el computador (para que los recordatorios salgan solos)"
 
 [Files]
 Source: "{#Dist}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -36,7 +35,14 @@ Source: "{#Dist}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs creat
 [Icons]
 Name: "{autoprograms}\Exámenes Vet"; Filename: "{app}\ExamenesVet.exe"
 Name: "{autodesktop}\Exámenes Vet"; Filename: "{app}\ExamenesVet.exe"; Tasks: escritorio
-Name: "{userstartup}\Exámenes Vet"; Filename: "{app}\ExamenesVet.exe"; Parameters: "--minimizado"; Tasks: inicio
+
+[Registry]
+; Abre sola al encender el PC (minimizada: solo aparece la alerta si hay exámenes pendientes).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ExamenesVet"; ValueData: """{app}\ExamenesVet.exe"" --minimizado"; Flags: uninsdeletevalue
+
+[InstallDelete]
+; (versiones anteriores usaban un acceso directo en Inicio; ahora va en el registro)
+Type: files; Name: "{userstartup}\Exámenes Vet.lnk"
 
 [Run]
 Filename: "{app}\ExamenesVet.exe"; Description: "Abrir Exámenes Vet ahora"; Flags: postinstall nowait skipifsilent

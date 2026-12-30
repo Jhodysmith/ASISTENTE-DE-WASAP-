@@ -22,7 +22,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -33,6 +33,7 @@ FONDO, PANEL, PANEL_2, PANEL_3 = "#F3F6FB", "#FFFFFF", "#EEF2F8", "#E2E8F2"
 TEXTO, SUAVE, BORDE = "#0F1B2D", "#5B6B82", "#D5DDEA"
 ACENTO, VIOLETA, VERDE, AMBAR, ROJO, NARANJA = "#0891B2", "#7C3AED", "#059669", "#D97706", "#E11D48", "#EA580C"
 TEAL = "#0D9488"
+URGENTE, PRIORIDAD = "#DC2626", "#B45309"  # urgente: rojo intenso · prioritario (muestra sin recoger): ámbar oscuro
 
 
 def fuente(tam: int, peso: str = "normal") -> ctk.CTkFont:
@@ -59,6 +60,25 @@ def una_sola_vez() -> bool:
         return True
     ctypes.windll.kernel32.CreateMutexW(None, False, "ExamenesVet_unica")
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def abrir_al_encender():
+    """Registra la app para que abra sola al encender el PC (minimizada: solo sale la alerta si hay pendientes)."""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    try:
+        import winreg
+        valor = f'"{sys.executable}" --minimizado'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
+                            winreg.KEY_READ | winreg.KEY_SET_VALUE) as clave:
+            try:
+                actual = winreg.QueryValueEx(clave, "ExamenesVet")[0]
+            except OSError:
+                actual = ""
+            if actual != valor:
+                winreg.SetValueEx(clave, "ExamenesVet", 0, winreg.REG_SZ, valor)
+    except OSError:
+        pass
 
 
 def texto_fecha(iso: str) -> str:
@@ -316,10 +336,21 @@ class Formulario(ctk.CTkToplevel):
                   width=64).pack(side="right", padx=(8, 0))
         campo("nota", "NOTA", "Opcional")
 
+        # Urgente
+        urg = ctk.CTkFrame(cuerpo, fg_color=mezclar(PANEL, URGENTE, 0.07), corner_radius=14, border_width=1,
+                           border_color=mezclar(PANEL, URGENTE, 0.4))
+        urg.pack(fill="x", padx=14, pady=(18, 0))
+        self.urgente = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(urg, text="🚨  Examen URGENTE", variable=self.urgente, command=self.actualizar_aviso,
+                      font=fuente(13, "bold"), text_color=TEXTO, progress_color=URGENTE, button_color="white",
+                      button_hover_color="#FFE1E1", fg_color=PANEL_3).pack(anchor="w", padx=14, pady=(12, 2))
+        ctk.CTkLabel(urg, text="Sale de inmediato y de primero en la alerta, en rojo.", font=fuente(11),
+                     text_color=mezclar(URGENTE, TEXTO, 0.3)).pack(anchor="w", padx=14, pady=(0, 12))
+
         # Aún no lo recoge el laboratorio
         lab = ctk.CTkFrame(cuerpo, fg_color=mezclar(PANEL, NARANJA, 0.08), corner_radius=14, border_width=1,
                            border_color=mezclar(PANEL, NARANJA, 0.4))
-        lab.pack(fill="x", padx=14, pady=(18, 4))
+        lab.pack(fill="x", padx=14, pady=(10, 4))
         self.sin_recoger = ctk.BooleanVar(value=False)
         ctk.CTkSwitch(lab, text="⏳  Aún no se lo lleva el laboratorio", variable=self.sin_recoger,
                       command=self.actualizar_aviso, font=fuente(13, "bold"), text_color=TEXTO,
@@ -372,7 +403,9 @@ class Formulario(ctk.CTkToplevel):
         else:
             self.texto_lab.configure(text="Actívelo si la muestra sigue en la clínica: le recordamos en "
                                           f"{nx.HORAS_LABORATORIO} horas.")
-            self.aviso.configure(text=f"🔔 Se recordará {cuando_recordar(examen)}." if examen else "")
+            self.aviso.configure(text=("🚨 Urgente: aparece de inmediato en la alerta de los doctores." if
+                                       self.urgente.get() else f"🔔 Se recordará {cuando_recordar(examen)}.")
+                                 if examen else "")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.nombre_examen()
@@ -386,11 +419,11 @@ class Formulario(ctk.CTkToplevel):
         self.boton.configure(state="disabled", text="Guardando…")
         self.mostrar_error("")
         datos = (paciente, examen, fecha, self.app.autor, self.campos["propietario"].get(), self.campos["nota"].get())
-        sin_recoger = bool(self.sin_recoger.get())
+        sin_recoger, urgente = bool(self.sin_recoger.get()), bool(self.urgente.get())
 
         def subir():
             try:
-                self.app.vigia.cliente().agregar(*datos, sin_recoger=sin_recoger)
+                self.app.vigia.cliente().agregar(*datos, sin_recoger=sin_recoger, urgente=urgente)
                 self.app.eventos.put(("guardado", (self, "")))
             except nx.ErrorRed as e:
                 self.app.eventos.put(("guardado", (self, str(e))))
@@ -436,11 +469,12 @@ def detalle_examen(e: dict) -> str:
 def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande: bool = False) -> ctk.CTkFrame:
     """modo: 'hoy' (botones Leído / Ya lo recogió), 'proximo' o 'leido' (solo información)."""
     examen = e.get("examen", "")
-    urgente = nx.prioritario(e)
-    color = ROJO if urgente else (NARANJA if nx.sin_recoger(e) else color_examen(examen))
-    fondo = mezclar(PANEL, ROJO, 0.08) if urgente else PANEL
-    borde = mezclar(PANEL, color, 0.55 if urgente else 0.28)
-    t = ctk.CTkFrame(padre, fg_color=fondo, corner_radius=16, border_width=1, border_color=borde)
+    es_urgente, urgente = nx.urgente(e), nx.prioritario(e)
+    color = (URGENTE if es_urgente else PRIORIDAD if urgente else
+             NARANJA if nx.sin_recoger(e) else color_examen(examen))
+    fondo = (mezclar(PANEL, URGENTE, 0.10) if es_urgente else mezclar(PANEL, PRIORIDAD, 0.08) if urgente else PANEL)
+    borde = mezclar(PANEL, color, 0.6 if (es_urgente or urgente) else 0.28)
+    t = ctk.CTkFrame(padre, fg_color=fondo, corner_radius=16, border_width=2 if es_urgente else 1, border_color=borde)
     t.pack(fill="x", padx=4, pady=5)
     ctk.CTkFrame(t, fg_color=color, width=5, height=10, corner_radius=3).pack(side="left", fill="y", padx=(8, 0),
                                                                              pady=12)
@@ -465,10 +499,12 @@ def tarjeta_examen(padre, app: "App", k: str, e: dict, modo: str = "hoy", grande
                  anchor="w").pack(fill="x")
     chips = ctk.CTkFrame(centro, fg_color="transparent")
     chips.pack(fill="x", pady=(2, 4))
+    if es_urgente:
+        chip(chips, " 🚨 URGENTE ", URGENTE, fondo).pack(side="left", padx=(0, 5))
     if urgente:
-        chip(chips, " ⚠ PRIORITARIO ", ROJO, fondo).pack(side="left", padx=(0, 5))
+        chip(chips, " ⚠ PRIORITARIO ", PRIORIDAD, fondo).pack(side="left", padx=(0, 5))
     chip(chips, f" {examen} ", color_examen(examen), fondo).pack(side="left", padx=(0, 5))
-    if nx.sin_recoger(e) and not urgente:
+    if nx.sin_recoger(e) and not urgente and not es_urgente:
         chip(chips, " Sin recoger ", NARANJA, fondo).pack(side="left", padx=(0, 5))
     elif e.get("origen") == "whatsapp":
         chip(chips, " 📱 WhatsApp ", ACENTO, fondo).pack(side="left", padx=(0, 5))
@@ -570,12 +606,17 @@ class Alerta(tk.Toplevel):
         pendientes = self.app.por_leer
         n = len(pendientes)
         urgentes = sum(1 for _k, e in pendientes if nx.prioritario(e))
+        rojos = sum(1 for _k, e in pendientes if nx.urgente(e))
         titulo = f"🔔  {n} {'exámenes' if n != 1 else 'examen'} por atender hoy"
+        if rojos:
+            titulo += f"  ·  🚨 {rojos}"
         if urgentes:
             titulo += f"  ·  ⚠ {urgentes}"
         self.cabecera.textos(titulo, "Marque cada examen cuando lo reporte. La alerta se quita al reportarlos todos."
                              if self.abierta else "Toque aquí para ver los exámenes y marcar los reportados  ▾")
-        self.resumen.configure(text=f"⚠ {urgentes} prioritario{'s' if urgentes != 1 else ''}" if urgentes else "")
+        partes = ([f"🚨 {rojos} urgente{'s' if rojos != 1 else ''}"] if rojos else []) + \
+                 ([f"⚠ {urgentes} prioritario{'s' if urgentes != 1 else ''}"] if urgentes else [])
+        self.resumen.configure(text="   ".join(partes))
         if not self.abierta:
             return
         for w in self.lista.winfo_children():
@@ -741,7 +782,11 @@ class App:
         for k in nuevos:
             e = lista[k]
             if e.get("creado_por") != self.autor and e.get("estado") != "leido":
-                if e.get("origen") == "whatsapp":
+                if nx.urgente(e):
+                    Aviso(self.raiz, "🚨 Examen URGENTE",
+                          f"{e.get('paciente', '')} — {e.get('examen', '')}\nregistró {e.get('creado_por', '')}",
+                          URGENTE, 15)
+                elif e.get("origen") == "whatsapp":
                     Aviso(self.raiz, "📱 Solicitud por WhatsApp",
                           f"{e.get('paciente', '')} — {e.get('examen', '')}\nPropietario {e.get('propietario', '')}"
                           + (f" · {e['nota']}" if e.get("nota") else ""), ROJO)
@@ -956,6 +1001,7 @@ def main():
     if not una_sola_vez():
         return
     DATOS.mkdir(parents=True, exist_ok=True)
+    abrir_al_encender()
     ctk.set_appearance_mode("light")
     raiz = ctk.CTk()
     App(raiz)

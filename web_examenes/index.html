@@ -14,7 +14,7 @@
   :root {
     --fondo: #F3F6FB; --panel: #FFFFFF; --panel2: #EEF2F8; --panel3: #E2E8F2; --texto: #0F1B2D; --suave: #5B6B82;
     --borde: #D5DDEA; --acento: #0891B2; --violeta: #7C3AED; --verde: #059669; --ambar: #D97706;
-    --rojo: #E11D48; --naranja: #EA580C; --teal: #0D9488;
+    --rojo: #E11D48; --naranja: #EA580C; --teal: #0D9488; --urgente: #DC2626; --prioridad: #B45309;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--fondo); color: var(--texto);
@@ -48,7 +48,8 @@
     position: relative; animation: entrar .25s ease-out; }
   .tarjeta::before { content: ""; position: absolute; left: 7px; top: 12px; bottom: 12px; width: 4px;
     border-radius: 3px; background: var(--c); }
-  .tarjeta.urgente { background: color-mix(in srgb, var(--rojo) 8%, var(--panel)); border-color: color-mix(in srgb, var(--rojo) 55%, var(--panel)); }
+  .tarjeta.urgente { background: color-mix(in srgb, var(--urgente) 10%, var(--panel)); border: 2px solid var(--urgente); }
+  .tarjeta.prioritario { background: color-mix(in srgb, var(--prioridad) 8%, var(--panel)); border-color: color-mix(in srgb, var(--prioridad) 60%, var(--panel)); }
   @keyframes entrar { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
     margin-left: 8px; flex: none; color: var(--c); background: color-mix(in srgb, var(--c) 25%, var(--panel)); }
@@ -177,7 +178,11 @@
       <input id="f-fecha" type="date">
       <label for="f-nota">NOTA</label>
       <input id="f-nota" placeholder="Opcional">
-      <div class="lab">
+      <div class="lab" style="--naranja: var(--urgente)">
+        <label class="interruptor"><input type="checkbox" id="f-urgente"> 🚨 Examen URGENTE</label>
+        <div class="texto">Sale de inmediato y de primero en la alerta, en rojo.</div>
+      </div>
+      <div class="lab" style="margin-top:10px">
         <label class="interruptor"><input type="checkbox" id="f-lab"> ⏳ Aún no se lo lleva el laboratorio</label>
         <div class="texto" id="f-lab-texto"></div>
       </div>

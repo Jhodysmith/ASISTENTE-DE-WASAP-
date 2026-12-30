@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.9"
+VERSION = "1.10.10"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -2453,10 +2453,8 @@ class App:
         self.boton_examenes = ctk.CTkButton(pie, text="🧪  Exámenes pendientes", height=40, corner_radius=12,
                                             font=fuente(13, "bold"), fg_color="#0E7490", hover_color="#155E75",
                                             text_color="white", command=self.abrir_examenes)
-        if getattr(self, "servidor_examenes", None) is not None:
-            self.boton_examenes.pack(fill="x", pady=(0, 10))
-            self.pintar_boton_examenes()
         self.auto_general.pack(fill="x", pady=(0, 8))
+        self.mostrar_boton_examenes()
         self.interruptor_agenda = ctk.CTkSwitch(pie, text="📅 Agenda de hoy llena", command=self.cambiar_agenda_llena,
                                     font=fuente(13, "bold"), progress_color="#F79009", text_color=LATERAL_TEXTO,
                                     fg_color=INTERRUPTOR, button_color="white", button_hover_color="#E6EEF1")
@@ -3305,6 +3303,7 @@ class App:
         self.servidor_examenes = servidor
         self._examenes_vistos = None
         self._ev_examenes(servidor.lista())
+        self.mostrar_boton_examenes()
         self.revisar_firewall()
 
     def revisar_firewall(self, avisar_ok: bool = False):
@@ -3394,6 +3393,19 @@ class App:
         ventana = getattr(self, "ventana_examenes", None)
         if ventana is not None and ventana.winfo_exists():
             ventana.pintar()
+
+    def mostrar_boton_examenes(self):
+        """El botón "Exámenes" se ve siempre que los exámenes se compartan con los doctores (también al abrir el
+        asistente: antes solo aparecía al redibujar la pantalla)."""
+        boton = getattr(self, "boton_examenes", None)
+        if boton is None or not boton.winfo_exists():
+            return
+        if getattr(self, "servidor_examenes", None) is not None:
+            if not boton.winfo_manager():
+                boton.pack(fill="x", pady=(0, 10), before=self.auto_general)
+            self.pintar_boton_examenes()
+        elif boton.winfo_manager():
+            boton.pack_forget()
 
     def pintar_boton_examenes(self):
         boton = getattr(self, "boton_examenes", None)

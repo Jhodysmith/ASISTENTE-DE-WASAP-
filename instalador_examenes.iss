@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\ExamenesVet"
 #endif
-#define Version "1.4.2"
+#define Version "1.4.3"
 
 [Setup]
 AppId={{9B3D27A1-5C8E-4F61-A2D4-7E19C0B84F55}
@@ -67,13 +67,17 @@ end;
 procedure PermitirEnFirewall(Nombre, Programa: String);
 var
   Codigo: Integer;
+  Orden: String;
 begin
   { Regla de entrada del firewall de Windows para que el asistente y los doctores se encuentren en el Wi-Fi. Antes
-    se quitan las reglas que lo bloquean (Windows las crea si se cierra su aviso sin tocar "Permitir").
-    Windows pide permiso (UAC); si se rechaza, la instalación sigue igual. }
-  ShellExec('runas', ExpandConstant('{sys}\cmd.exe'),
-    '/c netsh advfirewall firewall delete rule name=all dir=in program="' + Programa + '" & netsh advfirewall firewall add rule name="' +
-    Nombre + '" dir=in action=allow program="' + Programa + '" enable=yes profile=any',
+    se quitan las reglas que lo bloquean (Windows las crea si se cierra su aviso sin tocar "Permitir"). Se usa
+    PowerShell: netsh a veces se quedaba colgado. Windows pide permiso (UAC); si se rechaza, la instalación sigue. }
+  Orden :=
+      'Get-NetFirewallApplicationFilter -Program ''' + Programa + ''' -ErrorAction SilentlyContinue | Get-NetFirewallRule | Where-Object { $_.Direction -eq ''Inbound'' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue' +
+      '; Remove-NetFirewallRule -DisplayName ''' + Nombre + ''',''' + Nombre + ' (puertos TCP)'',''' + Nombre + ' (puertos UDP)'' -ErrorAction SilentlyContinue' +
+      '; New-NetFirewallRule -DisplayName ''' + Nombre + ''' -Direction Inbound -Action Allow -Program ''' + Programa + ''' -Profile Any' +
+      '';
+  ShellExec('runas', 'powershell.exe', '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' + Orden + '"',
     '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;
 

@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.7"
+VERSION = "1.10.8"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -181,10 +181,20 @@ def permitir_en_firewall(programa: str | None = None) -> bool:
         return False
     import ctypes
 
-    parametros = (f'/c netsh advfirewall firewall delete rule name=all dir=in program="{programa}" & '
-                  f'netsh advfirewall firewall add rule name="{REGLA_FIREWALL}" dir=in action=allow '
-                  f'program="{programa}" enable=yes profile=any')
-    return ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", parametros, None, 0) > 32
+    # (con PowerShell: el comando netsh a veces se quedaba colgado y no dejaba aplicar el cambio)
+    ruta = programa.replace("'", "''")
+    orden = (f"Get-NetFirewallApplicationFilter -Program '{ruta}' -ErrorAction SilentlyContinue | Get-NetFirewallRule | "
+             "Where-Object { $_.Direction -eq 'Inbound' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue; "
+             f"Remove-NetFirewallRule -DisplayName '{REGLA_FIREWALL}','{REGLA_FIREWALL} (puertos TCP)',"
+             f"'{REGLA_FIREWALL} (puertos UDP)' -ErrorAction SilentlyContinue; "
+             f"New-NetFirewallRule -DisplayName '{REGLA_FIREWALL}' -Direction Inbound -Action Allow -Program '{ruta}' "
+             "-Profile Any; "
+             f"New-NetFirewallRule -DisplayName '{REGLA_FIREWALL} (puertos TCP)' -Direction Inbound -Action Allow "
+             f"-Protocol TCP -LocalPort {rx.PUERTO}-{rx.PUERTO + 9} -Profile Any; "
+             f"New-NetFirewallRule -DisplayName '{REGLA_FIREWALL} (puertos UDP)' -Direction Inbound -Action Allow "
+             f"-Protocol UDP -LocalPort {rx.PUERTO_DESCUBRIR} -Profile Any")
+    parametros = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "{orden}"'
+    return ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametros, None, 0) > 32
 
 
 def guardar_en_env(clave: str, valor: str) -> None:

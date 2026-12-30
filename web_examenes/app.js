@@ -70,8 +70,10 @@ async function pedir(metodo, ruta, datos, espera = 10000) {
 const sinRecoger = (e) => !!e.sin_recoger && e.estado !== "leido";
 const urgente = (e) => !!e.urgente && e.estado !== "leido";
 const prioritario = (e) => sinRecoger(e) && (e.sin_recoger_desde || hoyISO()) < hoyISO();
+const HORA_RECORDAR = 9;  // los exámenes programados aparecen a las 9 a. m. del día que les toca
 const tocaHoy = (e) => e.estado !== "leido" && (urgente(e) && !sinRecoger(e) ? true : sinRecoger(e)
-  ? Date.now() >= (e.aviso_laboratorio || 0) || prioritario(e) : (e.recordar || "") <= hoyISO());
+  ? Date.now() >= (e.aviso_laboratorio || 0) || prioritario(e)
+  : (e.recordar || "") < hoyISO() || ((e.recordar || "") === hoyISO() && (e.origen === "whatsapp" || new Date().getHours() >= HORA_RECORDAR)));
 const porLeerHoy = () => Object.entries(examenes).filter(([, e]) => tocaHoy(e))
   .sort((a, b) => urgente(b[1]) - urgente(a[1]) || prioritario(b[1]) - prioritario(a[1]) || (a[1].recordar || "").localeCompare(b[1].recordar || "")
     || (a[1].creado || 0) - (b[1].creado || 0));
@@ -303,9 +305,9 @@ const examenFormulario = () => (tipoElegido === "Otro" ? $("f-otro").value.trim(
 const urgenteForm = () => $("f-urgente").checked;
 function cuandoTexto(iso) {
   const corta = fechaCorta(iso);
-  if (corta === "hoy" || corta === "mañana") return `${corta} (${fechaLarga(iso)})`;
+  if (corta === "hoy" || corta === "mañana") return `${corta} a las ${HORA_RECORDAR} a. m.`;
   const dia = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"][new Date(iso + "T12:00:00").getDay()];
-  return `el ${dia} ${fechaLarga(iso)}`;
+  return `el ${dia} ${fechaLarga(iso)} a las ${HORA_RECORDAR} a. m.`;
 }
 function cambiarDias(paso) {
   diasForm = Math.max(DIAS_MIN, Math.min(DIAS_MAX, diasForm + paso));
@@ -318,9 +320,9 @@ function avisoRecordar() {
   $("f-dias").textContent = "🔔 " + (diasForm === 1 ? "1 día (24 h)" : `${diasForm} días`);
   $("f-menos").disabled = diasForm <= DIAS_MIN;
   $("f-mas").disabled = diasForm >= DIAS_MAX;
-  const fecha = diasElegidos ? sumarDias(hoyISO(), diasForm) : sumarDias($("f-fecha").value || hoyISO(), diasParaRecordar(ex));
+  const fecha = sumarDias(hoyISO(), diasElegidos ? diasForm : diasParaRecordar(ex));  // desde hoy, el día en que se sube
   $("f-recordar").textContent = ex ? (urgenteForm() ? "🚨 Urgente: aparece de inmediato en la alerta de los doctores."
-    : `🔔 Se recordará la lectura ${cuandoTexto(fecha)}.`) : "";
+    : `🔔 Se recordará la lectura ${cuandoTexto(fecha)}`) : "";
 }
 async function guardarFormulario() {
   const paciente = $("f-paciente").value.trim(), examen = examenFormulario();

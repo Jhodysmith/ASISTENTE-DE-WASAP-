@@ -131,8 +131,25 @@ def dias_para_recordar(examen: str) -> int:
     return 10 if any(k in normalizar(examen) for k in LARGOS) else 1
 
 
-def fecha_recordar(examen: str, fecha_muestra: str) -> str:
-    return (date.fromisoformat(fecha_muestra) + timedelta(days=dias_para_recordar(examen))).isoformat()
+def fecha_recordar(examen: str, desde: str | None = None) -> str:
+    """Día en que se recuerda la lectura, contado desde el día en que se sube el examen (hoy, si no se indica)."""
+    base = date.fromisoformat(desde) if desde else date.today()
+    return (base + timedelta(days=dias_para_recordar(examen))).isoformat()
+
+
+HORA_RECORDAR = 9  # los exámenes programados aparecen a las 9 a. m. del día que les toca
+
+
+def texto_recordar(iso: str) -> str:
+    """'mañana a las 9 a. m.', 'el lunes 04/01/2027 a las 9 a. m.'"""
+    try:
+        d = date.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return iso or ""
+    corta = fecha_corta(iso)
+    dia = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")[d.weekday()]
+    cuando = corta if corta in ("hoy", "mañana") else f"el {dia} {d:%d/%m/%Y}"
+    return f"{cuando} a las {HORA_RECORDAR} a. m."
 
 
 DIAS_MIN, DIAS_MAX = 1, 10  # tiempo que el doctor puede elegir para que se le recuerde la lectura
@@ -187,7 +204,7 @@ def nuevo_examen(paciente: str, examen: str, fecha_muestra: str, autor: str, pro
     examen = (examen or "").strip()
     datos = {"id": secrets.token_hex(6), "paciente": (paciente or "").strip(), "examen": examen,
              "propietario": (propietario or "").strip(), "nota": (nota or "").strip(), "fecha_muestra": fecha_muestra,
-             "recordar": fecha_recordar(examen, fecha_muestra), "estado": "pendiente", "creado_por": autor,
+             "recordar": fecha_recordar(examen), "estado": "pendiente", "creado_por": autor,
              "creado": int(time.time() * 1000)}
     datos.update({k: v for k, v in extra.items() if v not in (None, "")})
     dias = dias_validos(dias_recordar)
@@ -224,7 +241,18 @@ def toca_hoy(e: dict, hoy: str | None = None, ahora: int | None = None) -> bool:
         return True
     if sin_recoger(e):  # a las 7 horas de registrarlo (el mismo día) y desde entonces
         return (ahora or ahora_ms()) >= int(e.get("aviso_laboratorio", 0)) or prioritario(e, hoy)
-    return e.get("recordar", "") <= (hoy or date.today().isoformat())
+    hoy = hoy or date.today().isoformat()
+    recordar = e.get("recordar", "")
+    if recordar < hoy:  # días anteriores sin reportar: no se olvidan, salen siempre
+        return True
+    if recordar > hoy:
+        return False
+    # El día que le toca: desde las 9 a. m. (un examen subido a las 9 p. m. sale al otro día a las 9 a. m.).
+    # Las solicitudes que llegan por WhatsApp (el cliente está esperando) salen de inmediato.
+    if e.get("origen") == "whatsapp":
+        return True
+    momento = datetime.fromtimestamp((ahora or ahora_ms()) / 1000)
+    return momento.date().isoformat() > hoy or momento.hour >= HORA_RECORDAR
 
 
 def _orden(hoy: str):

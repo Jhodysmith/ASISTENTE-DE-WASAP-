@@ -163,7 +163,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.12"
+VERSION = "1.10.13"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -5167,18 +5167,9 @@ class DialogoExamenes(ctk.CTkToplevel):
         if self.urgente.get():
             self.recordar.configure(text="🚨 Urgente: les aparece de inmediato a los doctores")
             return
-        if self.dias_elegidos:
-            fecha = (datetime.now().date() + timedelta(days=self.dias)).isoformat()
-        else:
-            try:
-                muestra = datetime.strptime(self.campos["fecha"].get().strip(), "%d/%m/%Y").date().isoformat()
-            except ValueError:
-                muestra = datetime.now().date().isoformat()
-            fecha = rx.fecha_recordar(examen, muestra)
-        d, corta = datetime.fromisoformat(fecha), rx.fecha_corta(fecha)
-        dia = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")[d.weekday()]
-        cuando = f"{corta} ({d:%d/%m/%Y})" if corta in ("hoy", "mañana") else f"el {dia} {d:%d/%m/%Y}"
-        self.recordar.configure(text=f"🔔 Se recordará a los doctores {cuando}")
+        fecha = ((datetime.now().date() + timedelta(days=self.dias)).isoformat() if self.dias_elegidos
+                 else rx.fecha_recordar(examen))  # siempre desde hoy, el día en que se sube
+        self.recordar.configure(text=f"🔔 Se recordará a los doctores {rx.texto_recordar(fecha)}")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.examen.get().strip()

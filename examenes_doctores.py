@@ -24,7 +24,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -489,7 +489,7 @@ class Formulario(ctk.CTkToplevel):
         from datetime import timedelta
         if self.dias_elegidos:
             return (date.today() + timedelta(days=self.dias)).isoformat()
-        return nx.fecha_recordar(examen, leer_fecha(self.campos["fecha"].get()) or date.today().isoformat())
+        return nx.fecha_recordar(examen)  # se cuenta desde hoy, el día en que se sube
 
     def poner_fecha(self, dias: int):
         from datetime import timedelta
@@ -512,7 +512,7 @@ class Formulario(ctk.CTkToplevel):
         elif self.urgente.get():
             self.aviso.configure(text="🚨 Urgente: aparece de inmediato en la alerta de los doctores.")
         else:
-            self.aviso.configure(text=f"🔔 Se recordará la lectura {fecha_bonita(self.fecha_aviso(examen))}.")
+            self.aviso.configure(text=f"🔔 Se recordará la lectura {nx.texto_recordar(self.fecha_aviso(examen))}")
 
     def guardar(self):
         paciente, examen = self.campos["paciente"].get().strip(), self.nombre_examen()

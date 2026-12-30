@@ -56,6 +56,7 @@ async function pedir(metodo, ruta, datos, espera = 10000) {
       body: datos === undefined ? undefined : JSON.stringify(datos),
     });
     if (r.status === 403) throw new Error("El código no coincide con el del asistente.");
+    if (r.status === 429) throw new Error("Demasiados intentos con códigos equivocados: espere 15 minutos.");
     if (!r.ok) throw new Error(`Error ${r.status}`);
     return await r.json();
   } finally {
@@ -396,6 +397,8 @@ setInterval(() => {  // al cambiar el día o al cumplirse las 7 horas de una mue
 
 
 const codigoEnlace = limpiarCodigo(params.get("codigo") || "");
+// El código no se deja en la dirección (quedaría en el historial del navegador): se quita apenas se lee.
+if (location.search) { try { history.replaceState(null, "", location.pathname); } catch { /* sin historial */ } }
 if (codigoEnlace && codigoEnlace !== codigo) {  // llegó por el código QR del asistente
   $("codigo").value = codigoEnlace;
   if (params.get("nombre")) { $("nombre").value = params.get("nombre"); }

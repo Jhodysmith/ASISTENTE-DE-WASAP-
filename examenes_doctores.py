@@ -24,7 +24,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -37,6 +37,42 @@ URL_VERSIONES = os.environ.get("EXAMENES_ACTUALIZACIONES_URL",
 
 def version_tupla(texto: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", texto)[:3])
+
+
+# ---- actualizaciones seguras: solo se instala lo que se descargó de las publicaciones oficiales y llegó intacto
+REPO_OFICIAL = "https://github.com/Jhodysmith/ASISTENTE-DE-WASAP-/releases/download/"
+HUELLAS: dict[str, str] = {}  # enlace del instalador → huella SHA-256 que publica GitHub
+
+
+def enlace_permitido(enlace: str) -> bool:
+    if enlace.startswith(REPO_OFICIAL):
+        return True
+    # (pruebas locales: un servidor en este mismo PC, configurado a propósito en el .env)
+    return bool(os.environ.get("EXAMENES_ACTUALIZACIONES_PRUEBA")) and enlace.startswith(("http://127.0.0.1:", "http://localhost:"))
+
+
+def verificar_instalador(ruta: str, enlace: str) -> None:
+    """Lanza un error (y borra el archivo) si el instalador no coincide con la huella publicada en GitHub."""
+    import hashlib
+
+    esperada = HUELLAS.get(enlace, "").lower().removeprefix("sha256:")
+    h = hashlib.sha256()
+    with open(ruta, "rb") as f:
+        for bloque in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloque)
+    if not esperada or not hmac_igual(h.hexdigest(), esperada):
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+        raise RuntimeError("El instalador descargado no coincide con el publicado (archivo dañado o alterado). "
+                           "No se instaló nada; vuelva a intentarlo.")
+
+
+def hmac_igual(a: str, b: str) -> bool:
+    import hmac
+
+    return hmac.compare_digest(a.encode(), b.encode())
 
 
 def buscar_actualizacion() -> tuple[str, str] | None:
@@ -52,8 +88,13 @@ def buscar_actualizacion() -> tuple[str, str] | None:
         etiqueta = str(p.get("tag_name", ""))
         if not etiqueta.startswith("examenes-v"):
             continue
-        exe = next((a["browser_download_url"] for a in p.get("assets", [])
-                    if a.get("name", "").lower().startswith("instalar_examenesvet")), None)
+        activo = next((a for a in p.get("assets", [])
+                       if a.get("name", "").lower().startswith("instalar_examenesvet")), None)
+        exe = activo and activo.get("browser_download_url", "")
+        if exe and not enlace_permitido(exe):
+            continue
+        if exe:
+            HUELLAS[exe] = str(activo.get("digest") or "")
         if exe and (mejor is None or version_tupla(etiqueta) > version_tupla(mejor[0])):
             mejor = (etiqueta.removeprefix("examenes-v"), exe)
     if mejor and version_tupla(mejor[0]) > version_tupla(VERSION):
@@ -942,8 +983,11 @@ class App:
             try:
                 destino = Path(tempfile.gettempdir()) / f"Instalar_ExamenesVet_{version}.exe"
                 pedido = urllib.request.Request(enlace, headers={"User-Agent": "ExamenesVet"})
+                if not enlace_permitido(enlace):
+                    raise RuntimeError("El enlace de la actualización no es el oficial.")
                 with urllib.request.urlopen(pedido, timeout=120) as r, open(destino, "wb") as f:
                     shutil.copyfileobj(r, f)
+                verificar_instalador(str(destino), enlace)
                 self.eventos.put(("descargado", (str(destino), "")))
             except Exception as e:  # noqa: BLE001 - se muestra al doctor
                 self.eventos.put(("descargado", (None, str(e))))

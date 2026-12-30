@@ -16,8 +16,11 @@ los doctores lo encuentra sola en la misma red con el código de conexión y se 
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -41,6 +44,80 @@ TIPOS_EXAMEN = ["Prequirúrgico", "Coprológico", "Ecografía", "Hemograma", "Qu
 LARGOS = ("citolog", "patolog", "biops", "histopat")  # resultados que tardan: se recuerdan a los 10 días
 EXAMEN_WHATSAPP = "Lectura de resultado"  # solicitudes que llegan del menú de WhatsApp
 HORAS_LABORATORIO = 7  # "Aún no lo recoge el laboratorio": se recuerda a las 7 horas (y al día siguiente, prioritario)
+
+# ---- seguridad
+MAX_CUERPO = 100_000          # bytes por petición
+MAX_EXAMENES = 5000           # tope de la lista (evita que alguien llene el disco)
+MAX_CONEXIONES = 120          # conexiones simultáneas en total
+MAX_CONEXIONES_IP = 24        # ... y por cada equipo
+CODIGOS_ERRADOS = 12          # códigos distintos equivocados que un equipo puede probar ...
+VENTANA_ERRORES = 600         # ... en 10 minutos; si los supera queda bloqueado
+BLOQUEO = 900                 # 15 minutos
+ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def ip_local(ip: str) -> bool:
+    """Solo se atienden equipos de la red local (Wi-Fi/cable de la clínica) o de este mismo PC."""
+    try:
+        d = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if getattr(d, "ipv4_mapped", None):
+        d = d.ipv4_mapped
+    return d.is_private or d.is_loopback or d.is_link_local
+
+
+def host_valido(host: str) -> bool:
+    """Defensa contra "DNS rebinding" (una página web maliciosa que se hace pasar por el asistente): solo se aceptan
+    direcciones IP, localhost o nombres de equipo de la red local, nunca dominios de internet."""
+    h = (host or "").strip().lower()
+    if h.startswith("["):
+        h = h[1:h.find("]")] if "]" in h else h
+    elif h.count(":") == 1:
+        h = h.split(":")[0]
+    if not h:
+        return True
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    return h == "localhost" or "." not in h or h.endswith((".local", ".lan", ".home", ".localdomain"))
+
+
+class Guardia:
+    """Frena a quien intente adivinar el código: si un equipo prueba demasiados códigos distintos, queda bloqueado
+    un rato. Repetir siempre el mismo código viejo (una app que quedó con el código anterior) no cuenta como ataque."""
+
+    def __init__(self):
+        self._candado = threading.Lock()
+        self._errores: dict[str, dict[str, float]] = {}
+        self._bloqueados: dict[str, float] = {}
+
+    def bloqueado(self, ip: str) -> bool:
+        with self._candado:
+            hasta = self._bloqueados.get(ip, 0)
+            if hasta and hasta < time.time():
+                self._bloqueados.pop(ip, None)
+                return False
+            return bool(hasta)
+
+    def fallo(self, ip: str, codigo: str):
+        ahora = time.time()
+        with self._candado:
+            vistos = self._errores.setdefault(ip, {})
+            for c in [c for c, t in vistos.items() if t < ahora - VENTANA_ERRORES]:
+                del vistos[c]
+            vistos[codigo[:16]] = ahora
+            if len(vistos) >= CODIGOS_ERRADOS:
+                self._bloqueados[ip] = ahora + BLOQUEO
+                vistos.clear()
+            if len(self._errores) > 5000:  # (memoria acotada)
+                self._errores = {ip: vistos}
+
+    def acierto(self, ip: str):
+        with self._candado:
+            self._errores.pop(ip, None)
 
 
 def normalizar(texto: str) -> str:
@@ -215,6 +292,7 @@ class Servidor:
         self.udp: socket.socket | None = None
         self.puerto = 0
         self.activo = False
+        self.guardia = Guardia()
 
     # ---- arranque
     def iniciar(self):
@@ -226,6 +304,7 @@ class Servidor:
         for puerto in range(PUERTO, PUERTO + 10):
             try:
                 self.http = _ServidorHTTP(("0.0.0.0", puerto), Manejador)
+                self.http.guardia = self.guardia
                 break
             except OSError:
                 continue
@@ -278,11 +357,15 @@ class Servidor:
                     return
                 time.sleep(0.5)
                 continue
-            if datos == PREGUNTA + self.codigo.encode():
-                try:
-                    s.sendto(RESPUESTA + str(self.puerto).encode(), origen)
-                except OSError:
-                    pass
+            if not ip_local(origen[0]) or self.guardia.bloqueado(origen[0]) or not datos.startswith(PREGUNTA):
+                continue
+            if not hmac.compare_digest(datos, PREGUNTA + self.codigo.encode()):
+                self.guardia.fallo(origen[0], datos[len(PREGUNTA):].decode(errors="ignore"))
+                continue
+            try:
+                s.sendto(RESPUESTA + str(self.puerto).encode(), origen)
+            except OSError:
+                pass
 
     # ---- datos
     def lista(self) -> dict[str, dict]:
@@ -305,6 +388,8 @@ class Servidor:
 
     def agregar(self, examen: dict) -> str:
         with self.cond:
+            if examen["id"] not in self.examenes and len(self.examenes) >= MAX_EXAMENES:
+                raise OverflowError("La lista de exámenes está llena.")
             if examen["id"] not in self.examenes:  # (un reintento no lo duplica)
                 self.examenes[examen["id"]] = examen
                 self._cambio()
@@ -364,6 +449,41 @@ class Servidor:
 
 
 class _ServidorHTTP(ThreadingHTTPServer):
+    """Atiende cada conexión en su hilo, con topes para que nadie pueda saturar el asistente."""
+    guardia: Guardia
+    request_queue_size = 64
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._cupo = threading.Semaphore(MAX_CONEXIONES)
+        self._por_ip: dict[str, int] = {}
+        self._candado_ip = threading.Lock()
+
+    def verify_request(self, request, client_address):
+        ip = client_address[0]
+        if not ip_local(ip):  # (los bloqueados sí entran: reciben el aviso "espere 15 minutos")
+            return False
+        with self._candado_ip:
+            if self._por_ip.get(ip, 0) >= MAX_CONEXIONES_IP:
+                return False
+        if not self._cupo.acquire(blocking=False):
+            return False
+        with self._candado_ip:
+            self._por_ip[ip] = self._por_ip.get(ip, 0) + 1
+        return True
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._candado_ip:
+                n = self._por_ip.get(client_address[0], 1) - 1
+                if n > 0:
+                    self._por_ip[client_address[0]] = n
+                else:
+                    self._por_ip.pop(client_address[0], None)
+            self._cupo.release()
+
     def handle_error(self, request, client_address):
         """Un celular que cierra la página a mitad de la espera no es un error: no se llena el registro."""
         if not isinstance(sys.exc_info()[1], ConnectionError):
@@ -373,6 +493,13 @@ class _ServidorHTTP(ThreadingHTTPServer):
 class _Manejador(BaseHTTPRequestHandler):
     dueno: Servidor
     protocol_version = "HTTP/1.1"
+    server_version, sys_version = "AsistenteVet", ""  # no se revela qué programa ni qué versión de Python responde
+    timeout = 60  # una conexión que no envía nada se cierra (la espera larga de /api/estado dura 25 s)
+    SEGURIDAD = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+                 "Cross-Origin-Resource-Policy": "same-origin",
+                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                            "img-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
+                                            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
     TIPOS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
              ".png": "image/png", ".webmanifest": "application/manifest+json", ".css": "text/css"}
 
@@ -386,26 +513,52 @@ class _Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(cuerpo)))
         self.send_header("Cache-Control", "no-store")
+        for nombre, valor in self.SEGURIDAD.items():
+            self.send_header(nombre, valor)
         self.end_headers()
         self.wfile.write(cuerpo)
 
-    def _autorizado(self) -> bool:
-        consulta = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        codigo = self.headers.get("X-Codigo") or (consulta.get("codigo") or [""])[0]
-        if limpiar_codigo(codigo) == self.dueno.codigo:
+    def _host_valido(self) -> bool:
+        if host_valido(self.headers.get("Host", "")):
             return True
+        self._responder(421, {"error": "Dirección no permitida"})
+        return False
+
+    def _autorizado(self) -> bool:
+        """El código va solo en la cabecera X-Codigo (nunca en la dirección, que queda en historiales)."""
+        ip = self.client_address[0]
+        guardia = self.dueno.guardia
+        if guardia.bloqueado(ip):
+            self.close_connection = True
+            self._responder(429, {"error": "Demasiados intentos con códigos equivocados. Espere 15 minutos."})
+            return False
+        recibido = limpiar_codigo(self.headers.get("X-Codigo", ""))
+        if recibido and hmac.compare_digest(recibido, self.dueno.codigo):
+            guardia.acierto(ip)
+            return True
+        guardia.fallo(ip, self.headers.get("X-Codigo", "") or "-")
         self._responder(403, {"error": "Código incorrecto"})
         return False
 
-    def _cuerpo(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
+    def _cuerpo(self) -> dict | None:
+        """Cuerpo JSON de la petición, o None (ya respondido con el error) si no es válido o es demasiado grande."""
         try:
-            datos = json.loads(self.rfile.read(min(n, 100_000)) or b"{}")
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > MAX_CUERPO or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self._responder(413 if n > MAX_CUERPO else 400, {"error": "Petición no válida"})
+            return None
+        try:
+            datos = json.loads(self.rfile.read(n) or b"{}")
             return datos if isinstance(datos, dict) else {}
         except ValueError:
             return {}
 
     def do_GET(self):
+        if not self._host_valido():
+            return
         ruta = urllib.parse.urlparse(self.path)
         if ruta.path == "/api/hola":
             if self._autorizado():
@@ -424,19 +577,29 @@ class _Manejador(BaseHTTPRequestHandler):
         # Versión para celular (archivos de la página web)
         carpeta = self.dueno.carpeta_web
         nombre = ruta.path.lstrip("/") or "index.html"
-        archivo = (carpeta / nombre).resolve() if carpeta else None
-        if not archivo or carpeta.resolve() not in archivo.parents or not archivo.is_file():
+        valido = re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", nombre) and ".." not in nombre
+        archivo = (carpeta / nombre).resolve() if carpeta and valido else None
+        if not archivo or carpeta.resolve() not in archivo.parents or not archivo.is_file() \
+                or archivo.suffix not in self.TIPOS:
             self._responder(404, {"error": "No existe"})
             return
         self._responder(200, cuerpo=archivo.read_bytes(),
                         tipo=self.TIPOS.get(archivo.suffix, "application/octet-stream"))
 
     def do_POST(self):
+        if not self._host_valido():
+            return
         ruta = urllib.parse.urlparse(self.path).path
         if not self._autorizado():
             return
         d = self._cuerpo()
+        if d is None:
+            return
         autor = str(d.get("autor") or "Doctor")[:60]
+        id_examen = str(d.get("id") or "")
+        if id_examen and not ID_VALIDO.match(id_examen):
+            self._responder(400, {"error": "Identificador no válido"})
+            return
         if ruta == "/api/examenes":
             paciente, examen = str(d.get("paciente", "")).strip(), str(d.get("examen", "")).strip()
             try:
@@ -448,21 +611,24 @@ class _Manejador(BaseHTTPRequestHandler):
                 return
             e = nuevo_examen(paciente[:80], examen[:80], fecha, autor, str(d.get("propietario", ""))[:80],
                              str(d.get("nota", ""))[:300])
-            if d.get("id"):
-                e["id"] = str(d["id"])[:24]
-            if d.get("sin_recoger"):
+            if id_examen:
+                e["id"] = id_examen
+            if d.get("sin_recoger") is True:
                 marcar_sin_recoger(e)
-            if d.get("urgente"):
+            if d.get("urgente") is True:
                 e["urgente"] = True
-            self._responder(200, {"id": self.dueno.agregar(e)})
+            try:
+                self._responder(200, {"id": self.dueno.agregar(e)})
+            except OverflowError as error:
+                self._responder(507, {"error": str(error)})
         elif ruta == "/api/leido":
-            self._responder(200, {"ok": self.dueno.marcar_leido(str(d.get("id", "")), autor)})
+            self._responder(200, {"ok": self.dueno.marcar_leido(id_examen, autor)})
         elif ruta == "/api/sin_recoger":
-            self._responder(200, {"ok": self.dueno.marcar_sin_recoger(str(d.get("id", "")), autor)})
+            self._responder(200, {"ok": self.dueno.marcar_sin_recoger(id_examen, autor)})
         elif ruta == "/api/recogido":
-            self._responder(200, {"ok": self.dueno.marcar_recogido(str(d.get("id", "")), autor)})
+            self._responder(200, {"ok": self.dueno.marcar_recogido(id_examen, autor)})
         elif ruta == "/api/borrar":
-            self.dueno.borrar(str(d.get("id", "")))
+            self.dueno.borrar(id_examen)
             self._responder(200, {"ok": True})
         else:
             self._responder(404, {"error": "No existe"})
@@ -557,6 +723,7 @@ class Cliente:
                 return json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
             raise ErrorRed("El código no coincide con el del asistente." if e.code == 403
+                           else "Demasiados intentos con códigos equivocados: espere 15 minutos." if e.code == 429
                            else f"El asistente respondió con un error ({e.code}).") from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise ErrorRed("No se encuentra el asistente en la red (¿está encendido y en el mismo Wi-Fi?).") from e

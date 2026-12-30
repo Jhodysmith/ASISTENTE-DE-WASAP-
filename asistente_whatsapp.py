@@ -88,6 +88,74 @@ def cargar_env(ruta: Path) -> None:
 
 cargar_env(CARPETA / ".env")
 
+# ---- La clave de Gemini se guarda cifrada con Windows (DPAPI): solo este usuario, en este PC, puede leerla. Si
+# alguien copia la carpeta del asistente a otro equipo, la clave no le sirve.
+CLAVES_PROTEGIDAS = ("GEMINI_API_KEY",)
+PREFIJO_CIFRADO = "dpapi:"
+
+
+def _dpapi(datos: bytes, cifrar: bool) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    entrada = Blob(len(datos), ctypes.cast(ctypes.create_string_buffer(datos, len(datos)), ctypes.POINTER(ctypes.c_char)))
+    salida = Blob()
+    funcion = ctypes.windll.crypt32.CryptProtectData if cifrar else ctypes.windll.crypt32.CryptUnprotectData
+    if not funcion(ctypes.byref(entrada), None, None, None, None, 0x1, ctypes.byref(salida)):  # 0x1: sin ventanas
+        raise OSError("DPAPI no pudo procesar la clave")
+    try:
+        return ctypes.string_at(salida.pbData, salida.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(salida.pbData)
+
+
+def proteger(valor: str) -> str:
+    import base64
+
+    if sys.platform != "win32" or not valor:
+        return valor
+    try:
+        return PREFIJO_CIFRADO + base64.b64encode(_dpapi(valor.encode("utf-8"), True)).decode("ascii")
+    except (OSError, AttributeError, ValueError):
+        return valor  # sin DPAPI se guarda como antes
+
+
+def desproteger(valor: str) -> str:
+    """Clave descifrada; '' si estaba cifrada en otro PC u otro usuario (entonces se vuelve a pedir)."""
+    import base64
+
+    if not valor.startswith(PREFIJO_CIFRADO):
+        return valor
+    try:
+        return _dpapi(base64.b64decode(valor[len(PREFIJO_CIFRADO):]), False).decode("utf-8")
+    except (OSError, AttributeError, ValueError):
+        return ""
+
+
+def abrir_claves_protegidas() -> None:
+    """Descifra las claves del .env y cifra las que aún estuvieran a la vista (instalaciones anteriores)."""
+    ruta = CARPETA / ".env"
+    try:
+        lineas = ruta.read_text(encoding="utf-8").splitlines() if ruta.exists() else []
+    except OSError:
+        return
+    for nombre in CLAVES_PROTEGIDAS:
+        en_archivo = next((l.split("=", 1)[1].strip().strip('"').strip("'") for l in lineas
+                           if l.strip().startswith(f"{nombre}=")), "")
+        if os.environ.get(nombre, "") != en_archivo:
+            continue  # la puso otro medio (variable del sistema): no se toca
+        if en_archivo.startswith(PREFIJO_CIFRADO):
+            os.environ[nombre] = desproteger(en_archivo)
+        elif len(en_archivo) >= 20 and " " not in en_archivo and sys.platform == "win32":
+            try:
+                guardar_en_env(nombre, en_archivo)  # queda cifrada en el archivo
+            except OSError:
+                pass
+
+
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 NOMBRE_NEGOCIO = os.environ.get("NOMBRE_NEGOCIO", "la clínica")
@@ -95,7 +163,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.10"
+VERSION = "1.10.11"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -103,6 +171,42 @@ URL_ACTUALIZACIONES = os.environ.get(
 
 def version_tupla(texto: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", texto)[:3])
+
+
+# ---- actualizaciones seguras: solo se instala lo que se descargó de las publicaciones oficiales y llegó intacto
+REPO_OFICIAL = "https://github.com/Jhodysmith/ASISTENTE-DE-WASAP-/releases/download/"
+HUELLAS: dict[str, str] = {}  # enlace del instalador → huella SHA-256 que publica GitHub
+
+
+def enlace_permitido(enlace: str) -> bool:
+    if enlace.startswith(REPO_OFICIAL):
+        return True
+    # (pruebas locales: un servidor en este mismo PC, configurado a propósito en el .env)
+    return bool(os.environ.get("ACTUALIZACIONES_PRUEBA")) and enlace.startswith(("http://127.0.0.1:", "http://localhost:"))
+
+
+def verificar_instalador(ruta: str, enlace: str) -> None:
+    """Lanza un error (y borra el archivo) si el instalador no coincide con la huella publicada en GitHub."""
+    import hashlib
+
+    esperada = HUELLAS.get(enlace, "").lower().removeprefix("sha256:")
+    h = hashlib.sha256()
+    with open(ruta, "rb") as f:
+        for bloque in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloque)
+    if not esperada or not hmac_igual(h.hexdigest(), esperada):
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+        raise RuntimeError("El instalador descargado no coincide con el publicado (archivo dañado o alterado). "
+                           "No se instaló nada; vuelva a intentarlo.")
+
+
+def hmac_igual(a: str, b: str) -> bool:
+    import hmac
+
+    return hmac.compare_digest(a.encode(), b.encode())
 
 
 def buscar_actualizacion() -> tuple[str, str] | None:
@@ -116,7 +220,12 @@ def buscar_actualizacion() -> tuple[str, str] | None:
     version = datos.get("tag_name", "")
     exes = [a for a in datos.get("assets", []) if a.get("name", "").lower().endswith(".exe")]
     propio = [a for a in exes if a["name"].lower().startswith("instalar_asistentevet")]  # no el de los doctores
-    instalador = next((a["browser_download_url"] for a in propio or exes), None)
+    elegido = next(iter(propio or exes), None)
+    instalador = elegido and elegido.get("browser_download_url", "")
+    if instalador and not enlace_permitido(instalador):
+        return None
+    if instalador:
+        HUELLAS[instalador] = str(elegido.get("digest") or "")
     if instalador and version_tupla(version) > version_tupla(VERSION):
         return version, instalador
     return None
@@ -201,7 +310,7 @@ def guardar_en_env(clave: str, valor: str) -> None:
     """Cambia (o añade) CLAVE=valor en el archivo .env, conservando el resto del archivo."""
     ruta = CARPETA / ".env"
     lineas = ruta.read_text(encoding="utf-8").splitlines() if ruta.exists() else []
-    nueva = f"{clave}={valor}"
+    nueva = f"{clave}={proteger(valor) if clave in CLAVES_PROTEGIDAS else valor}"
     for i, linea in enumerate(lineas):
         if linea.strip().startswith(f"{clave}="):
             lineas[i] = nueva
@@ -212,6 +321,8 @@ def guardar_en_env(clave: str, valor: str) -> None:
     os.environ[clave] = valor
 
 
+abrir_claves_protegidas()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 tomar_clave_del_instalador()
 
 
@@ -1666,6 +1777,14 @@ class Redactor:
         return texto
 
 
+# ---- protección contra abuso por WhatsApp
+RAFAGA_MENSAJES, RAFAGA_SEGUNDOS, PAUSA_RAFAGA = 20, 60, 300  # >20 mensajes en 1 min → 5 min sin respuestas solas
+AUDIO_MAX_SEGUNDOS = 600            # notas de voz de más de 10 minutos no se transcriben (se pueden escuchar)
+AUDIO_MAX_BYTES = 16_000_000        # ... ni las de más de 16 MB
+AUDIO_MAX_DESCARGA = 40_000_000     # más de 40 MB ni se descargan
+AUDIOS_POR_HORA = 15                # notas de voz transcritas por cliente en una hora
+MAX_TEXTO_CLIENTE = 6000            # caracteres que se guardan de cada mensaje
+
 MODELOS_RESPALDO = ("gemini-3.5-flash-lite", "gemini-3.5-flash")  # si el modelo principal está saturado (503)
 
 
@@ -2238,6 +2357,9 @@ class App:
         threading.Thread(target=self._buscador_fotos, daemon=True).start()
         self._cola_audio: dict[str, list[dict]] = {}  # mensajes que esperan a que termine una nota de voz anterior
         self._pool_audio = ThreadPoolExecutor(max_workers=3, thread_name_prefix="audio")
+        self._ritmo: dict[str, list[float]] = {}  # horas de los últimos mensajes de cada chat (ráfagas)
+        self._pausa_rafaga: dict[str, float] = {}  # chats sin respuesta automática hasta esa hora
+        self._audios_chat: dict[str, list[float]] = {}  # notas de voz transcritas por chat en la última hora
         threading.Thread(target=borrar_audios_viejos, daemon=True).start()
 
         raiz.title(f"Asistente WhatsApp - {NOMBRE_NEGOCIO}")
@@ -2787,8 +2909,11 @@ class App:
             try:
                 destino = Path(tempfile.gettempdir()) / f"Instalar_AsistenteVet_{version}.exe"
                 pedido = urllib.request.Request(enlace, headers={"User-Agent": "AsistenteVet"})
+                if not enlace_permitido(enlace):
+                    raise RuntimeError("El enlace de la actualización no es el oficial.")
                 with urllib.request.urlopen(pedido, timeout=120) as r, open(destino, "wb") as f:
                     shutil.copyfileobj(r, f)
+                verificar_instalador(str(destino), enlace)
                 self.eventos.put(("actualizacion_lista", (str(destino), None)))
             except Exception as e:  # noqa: BLE001 - se muestra al usuario
                 self.eventos.put(("actualizacion_lista", (None, str(e))))
@@ -2884,9 +3009,41 @@ class App:
             return
         self.procesar_mensaje(*datos)
 
+    def en_rafaga(self, clave: str) -> bool:
+        """Protección contra abuso: si un número envía demasiados mensajes seguidos (un robot, alguien molestando),
+        el asistente deja de responderle solo por unos minutos (los mensajes se siguen viendo). Así no se gasta la
+        clave de Gemini, no se traba el asistente y WhatsApp no bloquea el número de la clínica por enviar en exceso."""
+        ahora = time.time()
+        marcas = [t for t in self._ritmo.get(clave, []) if t > ahora - RAFAGA_SEGUNDOS] + [ahora]
+        self._ritmo[clave] = marcas
+        if len(self._ritmo) > 3000:
+            self._ritmo = {k: v for k, v in self._ritmo.items() if v and v[-1] > ahora - RAFAGA_SEGUNDOS}
+        if len(marcas) > RAFAGA_MENSAJES and self._pausa_rafaga.get(clave, 0) < ahora:
+            self._pausa_rafaga[clave] = ahora + PAUSA_RAFAGA
+            logging.getLogger(__name__).warning("Ráfaga de mensajes de %s: respuestas automáticas en pausa", clave)
+        return self._pausa_rafaga.get(clave, 0) > ahora
+
+    def permitir_audio(self, clave: str, segundos: int, tamano: int) -> bool:
+        """Solo se transcriben notas de voz razonables (cada transcripción gasta la clave de Gemini)."""
+        if segundos > AUDIO_MAX_SEGUNDOS or tamano > AUDIO_MAX_BYTES:
+            return False
+        ahora = time.time()
+        recientes = [t for t in self._audios_chat.get(clave, []) if t > ahora - 3600]
+        if len(recientes) >= AUDIOS_POR_HORA:
+            self._audios_chat[clave] = recientes
+            return False
+        self._audios_chat[clave] = recientes + [ahora]
+        return True
+
     def _ev_audio(self, datos):
         """Nota de voz: se descarga y se transcribe en segundo plano; luego entra al menú como si la hubiera escrito."""
         jid, nombre, msg, alterno = datos
+        try:
+            info_audio = desenvolver(msg.Message).audioMessage
+            segundos, tamano = int(info_audio.seconds or 0), int(info_audio.fileLength or 0)
+        except Exception:  # noqa: BLE001
+            segundos, tamano = 0, 0
+        transcribir = self.permitir_audio(f"{jid.User}@{jid.Server}", segundos, tamano)
         hueco = {"listo": False}
         self._cola_audio.setdefault(f"{jid.User}@{jid.Server}", []).append(hueco)
 
@@ -2894,11 +3051,17 @@ class App:
             ruta, entendido = "", {"texto": "", "tipo": "", "servicio": ""}
             try:
                 m = desenvolver(msg.Message).audioMessage
+                if tamano > AUDIO_MAX_DESCARGA:
+                    raise ValueError(f"nota de voz demasiado grande ({tamano // 1_000_000} MB)")
                 audio = self.puente.cliente.download_any(msg.Message)
+                if len(audio) > AUDIO_MAX_DESCARGA:
+                    raise ValueError("nota de voz demasiado grande")
                 AUDIOS.mkdir(parents=True, exist_ok=True)
                 destino = AUDIOS / f"{re.sub(r'[^A-Za-z0-9]', '', msg.Info.ID) or int(time.time())}.ogg"
                 destino.write_bytes(audio)
                 ruta = str(destino)
+                if not transcribir:
+                    raise ValueError(f"no se transcribe ({segundos} s; límite por hora o duración)")
                 entendido = entender_audio(self.redactor, audio, (m.mimetype or "audio/ogg").split(";")[0].strip(),
                                            [s["nombre"] for s in self.recepcion.menu["servicios"]
                                             if s.get("flujo") != "humano"])  # "Otra consulta" → burbuja negra
@@ -2920,13 +3083,15 @@ class App:
 
     def procesar_mensaje(self, jid, nombre, texto, alterno, audio="", voz=None):
         clave, chat = self.obtener_chat(jid, nombre, [alterno])
-        chat.nombre = nombre
+        chat.nombre = str(nombre or "")[:80]
+        texto = str(texto or "")[:MAX_TEXTO_CLIENTE]
+        rafaga = self.en_rafaga(clave)
         hora = datetime.now().strftime("%H:%M")
         if voz is not None:
             vista = f"🎤 Nota de voz:\n«{texto}»" if texto else "🎤 Nota de voz (no se pudo transcribir; toque ▶ Escuchar)"
             self.agregar(chat, Mensaje("cliente", vista, hora, audio=audio))
             chat.respondido_en = 0.0
-            if texto and not chat.manual:
+            if texto and not chat.manual and not rafaga:
                 # Se entiende lo que pide: se le abre ese servicio del menú, o se avisa al personal si no está en él.
                 resultado = self.recepcion.desde_voz(clave, nombre, texto, voz.get("tipo", ""), voz.get("servicio", ""))
                 if resultado is not None:
@@ -2936,6 +3101,9 @@ class App:
         else:
             self.agregar(chat, Mensaje("cliente", texto, hora))
         chat.respondido_en = 0.0
+        if rafaga:  # demasiados mensajes seguidos: lo ve el personal, sin respuestas automáticas por unos minutos
+            self.aplicar_resultado(clave, chat, texto, Resultado(atender=True))
+            return
 
         automatica = self.respuesta_automatica(clave, chat, texto)
         if automatica:

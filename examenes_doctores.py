@@ -24,7 +24,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"

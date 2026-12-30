@@ -4,7 +4,7 @@
 #ifndef Dist
   #define Dist "dist\AsistenteVet"
 #endif
-#define Version "1.10.6"
+#define Version "1.10.7"
 
 [Setup]
 AppId={{6E0B5F4C-2C1A-4D38-9C7E-5A1F0B7D3E21}
@@ -72,10 +72,11 @@ procedure PermitirEnFirewall(Nombre, Programa: String);
 var
   Codigo: Integer;
 begin
-  { Regla de entrada del firewall de Windows para que el asistente y los doctores se encuentren en el Wi-Fi.
+  { Regla de entrada del firewall de Windows para que el asistente y los doctores se encuentren en el Wi-Fi. Antes
+    se quitan las reglas que lo bloquean (Windows las crea si se cierra su aviso sin tocar "Permitir").
     Windows pide permiso (UAC); si se rechaza, la instalación sigue igual. }
   ShellExec('runas', ExpandConstant('{sys}\cmd.exe'),
-    '/c netsh advfirewall firewall delete rule name="' + Nombre + '" & netsh advfirewall firewall add rule name="' +
+    '/c netsh advfirewall firewall delete rule name=all dir=in program="' + Programa + '" & netsh advfirewall firewall add rule name="' +
     Nombre + '" dir=in action=allow program="' + Programa + '" enable=yes profile=any',
     '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;

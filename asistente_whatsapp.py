@@ -95,7 +95,7 @@ TIPO_NEGOCIO = os.environ.get("TIPO_NEGOCIO", "clínica veterinaria")
 FIRMA = os.environ.get("FIRMA", "")
 INFO_NEGOCIO = os.environ.get("INFO_NEGOCIO", "")
 
-VERSION = "1.10.6"
+VERSION = "1.10.7"
 # Dónde se publican las versiones nuevas (GitHub Releases: el repositorio debe ser público para consultarlo sin clave).
 URL_ACTUALIZACIONES = os.environ.get(
     "ACTUALIZACIONES_URL", "https://api.github.com/repos/Jhodysmith/ASISTENTE-DE-WASAP-/releases/latest")
@@ -147,6 +147,44 @@ def tomar_clave_del_instalador() -> None:
         archivo.unlink()
     except OSError:
         pass
+
+
+REGLA_FIREWALL = "Asistente Vet"
+
+
+def estado_firewall(programa: str | None = None) -> str:
+    """'ok', 'bloqueado' (hay una regla que bloquea: Windows la crea si se cierra su aviso sin tocar "Permitir"),
+    'sin_regla' o 'desconocido'. Solo aplica al asistente instalado (.exe)."""
+    programa = programa or sys.executable
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return "ok"
+    orden = ("$r = Get-NetFirewallApplicationFilter -Program '" + programa.replace("'", "''") + "' -ErrorAction "
+             "SilentlyContinue | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and "
+             "$_.Direction -eq 'Inbound' }; ($r | ForEach-Object { $_.Action }) -join ','")
+    try:
+        salida = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", orden],
+                                capture_output=True, text=True, timeout=25,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "desconocido"
+    acciones = salida.strip().lower()
+    if "block" in acciones:
+        return "bloqueado"
+    return "ok" if "allow" in acciones else "sin_regla"
+
+
+def permitir_en_firewall(programa: str | None = None) -> bool:
+    """Quita las reglas que bloquean al asistente y agrega una que permite la conexión de los doctores (en
+    cualquier tipo de red). Windows pide permiso de administrador. Devuelve False si no se pudo abrir."""
+    programa = programa or sys.executable
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    parametros = (f'/c netsh advfirewall firewall delete rule name=all dir=in program="{programa}" & '
+                  f'netsh advfirewall firewall add rule name="{REGLA_FIREWALL}" dir=in action=allow '
+                  f'program="{programa}" enable=yes profile=any')
+    return ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", parametros, None, 0) > 32
 
 
 def guardar_en_env(clave: str, valor: str) -> None:
@@ -3257,6 +3295,34 @@ class App:
         self.servidor_examenes = servidor
         self._examenes_vistos = None
         self._ev_examenes(servidor.lista())
+        self.revisar_firewall()
+
+    def revisar_firewall(self, avisar_ok: bool = False):
+        """Comprueba (sin detener la ventana) que el firewall de Windows deje entrar a los doctores."""
+        threading.Thread(target=lambda: self.eventos.put(("firewall", (estado_firewall(), avisar_ok))),
+                         daemon=True).start()
+
+    def _ev_firewall(self, datos):
+        estado, avisar_ok = datos
+        self.estado_firewall = estado
+        ventana = getattr(self, "ventana_doctores", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.pintar_firewall()
+        if estado in ("bloqueado", "sin_regla"):
+            self.notificaciones.mostrar(
+                "Los doctores no pueden conectarse",
+                "El firewall de Windows está bloqueando el asistente, por eso el PC de los doctores no lo encuentra "
+                "(y pide la dirección IP). Toque «Ver ahora» para permitir la conexión; Windows pedirá permiso.",
+                "urgente", al_ver=self.permitir_firewall, segundos=30)
+        elif avisar_ok and estado == "ok":
+            self.notificaciones.mostrar("Firewall listo", "Los doctores ya pueden conectarse a este PC. En su "
+                                        "app, escriban el código otra vez.", "info")
+
+    def permitir_firewall(self):
+        if not permitir_en_firewall():
+            self.avisar("Firewall", "No se pudo abrir el permiso de Windows. Intente de nuevo.")
+            return
+        self.raiz.after(8000, lambda: self.revisar_firewall(avisar_ok=True))
 
     def examen_desde_whatsapp(self, clave: str, chat: "Chat", datos: dict) -> bool:
         """Exámenes de laboratorio, lecturas de resultados o informes de ecografía que NO son particulares: le llegan
@@ -4772,8 +4838,10 @@ class DialogoDoctores(ctk.CTkToplevel):
             imagen = matriz.make_image(fill_color="black", back_color="white").get_image().convert("RGB")
             self._qr = ctk.CTkImage(light_image=imagen, size=(170, 170))
             ctk.CTkLabel(columnas, image=self._qr, text="").pack(side="right")
-        ctk.CTkLabel(self.cuerpo, text="⚠ Si Windows pregunta si permite el acceso a la red, toque \"Permitir\".",
-                     font=fuente(11), text_color=legible("#FEC84B"), justify="left").pack(anchor="w", pady=(10, 0))
+        self.caja_firewall = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
+        self.caja_firewall.pack(fill="x", pady=(10, 0))
+        self.pintar_firewall()
+        self.app.revisar_firewall()
         pie = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
         pie.pack(fill="x", pady=(12, 0))
         ctk.CTkButton(pie, text="🧪  Ver exámenes", height=36, corner_radius=18, fg_color=RELLENO,
@@ -4782,6 +4850,34 @@ class DialogoDoctores(ctk.CTkToplevel):
                                text_color=TEXTO_SUAVE, cursor="hand2")
         cambiar.pack(side="right")
         cambiar.bind("<Button-1>", lambda _e: self.crear(reemplazar=True))
+
+    def pintar_firewall(self):
+        """Estado del firewall de Windows: si bloquea al asistente, un botón para permitir la conexión."""
+        caja = getattr(self, "caja_firewall", None)
+        if caja is None or not caja.winfo_exists():
+            return
+        for w in caja.winfo_children():
+            w.destroy()
+        estado = getattr(self.app, "estado_firewall", None)
+        if estado == "ok":
+            ctk.CTkLabel(caja, text="✓ El firewall de Windows permite la conexión de los doctores.", font=fuente(12),
+                         text_color=legible("#32D583"), justify="left").pack(anchor="w")
+        elif estado in ("bloqueado", "sin_regla"):
+            marco = ctk.CTkFrame(caja, fg_color=PANEL_2, corner_radius=12, border_width=2,
+                                 border_color=legible("#F97066"))
+            marco.pack(fill="x")
+            ctk.CTkLabel(marco, text="⛔ El firewall de Windows bloquea el asistente: el PC de los doctores no lo "
+                                     "encuentra y le pide la dirección IP.", font=fuente(12, "bold"),
+                         text_color=legible("#F97066"), wraplength=520, justify="left").pack(anchor="w", padx=14,
+                                                                                             pady=(10, 6))
+            ctk.CTkButton(marco, text="🛡  Permitir la conexión de los doctores", height=38, corner_radius=19,
+                          font=fuente(13, "bold"), fg_color="#DC2626", hover_color="#B91C1C", text_color="white",
+                          command=self.app.permitir_firewall).pack(anchor="w", padx=14, pady=(0, 6))
+            ctk.CTkLabel(marco, text="Windows pedirá permiso: toque «Sí».", font=fuente(11), text_color=TEXTO_SUAVE).pack(
+                anchor="w", padx=14, pady=(0, 10))
+        else:
+            ctk.CTkLabel(caja, text="Revisando el firewall de Windows…", font=fuente(11),
+                         text_color=TEXTO_SUAVE).pack(anchor="w")
 
 
 class DialogoExamenes(ctk.CTkToplevel):

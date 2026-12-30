@@ -179,11 +179,11 @@ def leidos(examenes: dict[str, dict], ahora: datetime | None = None) -> list[tup
 
 def ips_locales() -> list[str]:
     """Direcciones de este PC en la red local (para mostrarlas y para la difusión)."""
-    ips = set()
+    ips, principal = set(), ""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))  # no envía nada: solo elige la interfaz de salida
-            ips.add(s.getsockname()[0])
+            s.connect(("8.8.8.8", 80))  # no envía nada: solo elige la interfaz de salida (la del Wi-Fi o cable)
+            principal = s.getsockname()[0]
     except OSError:
         pass
     try:
@@ -191,7 +191,8 @@ def ips_locales() -> list[str]:
             ips.add(info[4][0])
     except OSError:
         pass
-    return sorted(ip for ip in ips if not ip.startswith(("127.", "169.254.")))
+    otras = sorted(ip for ip in ips - {principal} if not ip.startswith(("127.", "169.254.")))
+    return ([principal] if principal and not principal.startswith(("127.", "169.254.")) else []) + otras
 
 
 # ---------------------------------------------------------------- servidor (asistente principal)

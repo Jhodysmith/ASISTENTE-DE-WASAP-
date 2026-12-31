@@ -24,7 +24,7 @@ import customtkinter as ctk
 
 import red_examenes as nx
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 NOMBRE_APP = "Exámenes Vet"
 DATOS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ExamenesVet"
 CONFIG = DATOS / "config.json"
@@ -126,12 +126,46 @@ def escribir_json(ruta: Path, datos):
     os.replace(temporal, ruta)
 
 
+MUTEX_UNICA = "ExamenesVet_unica"
+EVENTO_MOSTRAR = "ExamenesVet_mostrar"  # la segunda copia le pide a la primera que se muestre
+
+
 def una_sola_vez() -> bool:
-    """Evita abrir la app dos veces (p. ej. al encender y otra vez a mano)."""
+    """Evita abrir la app dos veces (p. ej. al encender y otra vez a mano). Si ya está abierta (por ejemplo
+    minimizada desde que se encendió el PC), le pide que aparezca en pantalla y esta copia se cierra."""
     if os.name != "nt":
         return True
-    ctypes.windll.kernel32.CreateMutexW(None, False, "ExamenesVet_unica")
-    return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    k32 = ctypes.windll.kernel32
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CreateMutexW(None, False, MUTEX_UNICA)
+    if k32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    k32.OpenEventW.restype = ctypes.c_void_p
+    evento = k32.OpenEventW(0x0002, False, EVENTO_MOSTRAR)  # EVENT_MODIFY_STATE
+    if evento:
+        k32.SetEvent(ctypes.c_void_p(evento))
+        k32.CloseHandle(ctypes.c_void_p(evento))
+    return False
+
+
+class Llamado:
+    """Escucha el pedido "muéstrate" de una segunda copia (cuando el doctor le da Abrir con la app ya abierta)."""
+
+    def __init__(self, raiz, al_llamar):
+        self.raiz, self.al_llamar, self.evento = raiz, al_llamar, None
+        if os.name == "nt":
+            k32 = ctypes.windll.kernel32
+            k32.CreateEventW.restype = ctypes.c_void_p
+            self.evento = k32.CreateEventW(None, False, False, EVENTO_MOSTRAR)  # se reinicia solo
+        if self.evento:
+            self._revisar()
+
+    def _revisar(self):
+        try:
+            if ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(self.evento), 0) == 0:
+                self.al_llamar()
+        finally:
+            self.raiz.after(400, self._revisar)
 
 
 def abrir_al_encender():
@@ -831,6 +865,16 @@ class App:
         self.reloj()
         self.raiz.after(8000, self.buscar_version)
 
+    def mostrar_ventana(self):
+        """Trae la ventana al frente (también si quedó minimizada o escondida)."""
+        r = self.raiz
+        r.deiconify()
+        r.state("normal")
+        r.lift()
+        r.attributes("-topmost", True)
+        r.after(400, lambda: r.attributes("-topmost", False))
+        r.focus_force()
+
     @property
     def autor(self) -> str:
         return self.config.get("nombre", "Doctor")
@@ -1231,8 +1275,10 @@ def main():
     abrir_al_encender()
     ctk.set_appearance_mode("light")
     raiz = ctk.CTk()
-    App(raiz)
-    if "--minimizado" in sys.argv:  # al encender el PC: solo la alerta, si hay algo por leer
+    app = App(raiz)
+    app.llamado = Llamado(raiz, app.mostrar_ventana)
+    if "--minimizado" in sys.argv:  # al encender el PC: minimizada en la barra de tareas; sale la alerta si hay algo
+        raiz.update()  # (primero se dibuja: si se minimiza antes, Windows la deja invisible y fuera de la barra)
         raiz.iconify()
     raiz.mainloop()
 
